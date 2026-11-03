@@ -22,3 +22,5 @@ futures = "0.3"
 mockall = "0.11"
 wiremock = "0.5"
 tempfile = "3"
+nix = { version = "0.27", features = ["process", "signal"] }
+libc = "0.2"

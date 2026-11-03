@@ -38,9 +38,12 @@ pub async fn run_processor<F: FileSystem + Send + Sync + 'static>(
     tx: mpsc::Sender<Value>,
     fs: F,
 ) {
+    info!("Processor started, waiting for paths...");
     while let Some(path) = rx.recv().await {
+        info!("Processor received path: {:?}", path);
         match read_and_validate(path, &fs).await {
             Ok(Some(value)) => {
+                info!("Processor sent value to sender");
                 if tx.send(value).await.is_err() {
                     warn!("Sender channel closed, stopping processor");
                     break;

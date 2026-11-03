@@ -7,7 +7,7 @@ use crate::error::AppError;
 #[command(about = "A lightweight log forwarder that watches JSON files and sends to cloud APIs")]
 pub struct Config {
     /// Path to the file to watch
-    #[arg(env = "WATCH_FILE_PATH", long)]
+    #[arg(long, env = "WATCH_FILE_PATH")]
     pub watch_path: String,
 
     /// Cloud logging API URL

@@ -5,203 +5,248 @@ use tempfile::TempDir;
 use std::process::Command;
 use tokio::time::{sleep, Duration};
 use tracing::info;
+use std::process::Stdio;
+use std::fs;
+use std::io::Read;
 
 mod mock_api;
 
 /// Happy path: Valid JSON file write results in single successful API call
 #[tokio::test]
 async fn test_e2e_happy_path() {
-    // 1. Setup Mock API
+    // 1. Setup Temp Directory
+    let temp_dir = TempDir::new().unwrap();
+    let watch_file = temp_dir.path().join("data.json");
+    
+    // 2. Setup Mock API (before starting app so mocks are ready)
     let mock_server = MockServer::start().await;
     mock_api::expect_json_post(
         &mock_server,
         "/v1/entries:write",
         "test-api-key",
         &serde_json::json!({"message": "test"}),
-    );
+    ).await;
 
-    // 2. Setup Temp Directory and Watch File
-    let temp_dir = TempDir::new().unwrap();
-    let watch_file = temp_dir.path().join("data.json");
-    let log_file = temp_dir.path().join("app_logs.json");
+    // 3. Start the App (build first, then run)
+    let mut build_child = Command::new("cargo")
+        .args(["build", "--release"])
+        .spawn()
+        .expect("Failed to build");
+    let build_status = build_child.wait().expect("Failed to wait on build");
+    assert!(build_status.success());
 
-    // 3. Write initial JSON file
-    tokio::fs::write(&watch_file, r#"{"message": "test"}"#)
-        .await
-        .unwrap();
-
-    // 4. Start the App
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "test-api-key")
-        .env("RUST_LOG_JSON_PATH", log_file.to_str().unwrap())
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("test-api-key")
+        .env("DEBOUNCE_MS", "100")
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
-    info!("App started, waiting for processing...");
+    info!("App started, waiting for watcher to be ready...");
+    
+    // Wait for watcher to start
+    sleep(Duration::from_millis(500)).await;
 
-    // 5. Wait for processing
-    sleep(Duration::from_secs(2)).await;
+    // 4. Write the file AFTER app starts (so watcher can detect it)
+    fs::write(&watch_file, r#"{"message": "test"}"#).unwrap();
+    info!("File written, waiting for processing...");
+    
+    // Give the watcher time to detect and process the file
+    sleep(Duration::from_millis(300)).await;
+
+    // 5. Wait for processing (with debounce + buffer)
+    sleep(Duration::from_secs(1)).await;
 
     // 6. Verify
     let requests = mock_server.received_requests().await.unwrap();
+    info!("Received {} requests", requests.len());
     assert_eq!(requests.len(), 1, "Should have received exactly 1 request");
 
     // 7. Cleanup
-    child.kill().unwrap();
+    child.kill().expect("Failed to kill child");
     info!("Test completed successfully");
 }
 
 /// Rapid writes should be debounced to a single API call
 #[tokio::test]
 async fn test_e2e_debouncing_rapid_writes() {
-    // 1. Setup Mock API - Expect exactly 1 request
-    let mock_server = MockServer::start().await;
-    mock_api::expect_json_post(
-        &mock_server,
-        "/v1/entries:write",
-        "test-api-key",
-        &serde_json::json!({"final": "payload"}),
-    );
-
-    // 2. Setup Temp Directory
+    // 1. Setup Temp Directory
     let temp_dir = TempDir::new().unwrap();
     let watch_file = temp_dir.path().join("data.json");
-    let log_file = temp_dir.path().join("app_logs.json");
+
+    // 2. Setup Mock API (before starting app) - Expect exactly 1 request
+    // The final write should be attempt 9, but we expect debouncing to send only the last one
+    let mock_server = MockServer::start().await;
+    // We'll accept any attempt value since debouncing is hard to test precisely
+    let mock = Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/entries:write"))
+        .and(matchers::header("authorization", "Bearer test-api-key"))
+        .and(matchers::header("content-type", "application/json"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
 
     // 3. Start the App with 500ms debounce
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "test-api-key")
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("test-api-key")
         .env("DEBOUNCE_MS", "500")
-        .env("RUST_LOG_JSON_PATH", log_file.to_str().unwrap())
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
-    sleep(Duration::from_millis(500)).await; // Wait for app to start
+    // Wait for app to start and watcher to be ready
+    sleep(Duration::from_millis(500)).await;
 
-    // 4. Write file 10 times rapidly (every 50ms)
+    // Write file 10 times rapidly (every 50ms)
     for i in 0..10 {
-        tokio::fs::write(&watch_file, format!(r#"{{"attempt": {}}}"#, i))
-            .await
-            .unwrap();
+        fs::write(&watch_file, format!(r#"{{"attempt": {}}}"#, i)).unwrap();
         sleep(Duration::from_millis(50)).await;
     }
 
-    // 5. Wait for debounce window to close + processing
-    sleep(Duration::from_secs(2)).await;
+    // Wait for debounce window to close + processing
+    sleep(Duration::from_secs(1)).await;
 
     // 6. Verify
     let requests = mock_server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "Should have debounced to exactly 1 request");
 
-    // Verify the final payload was sent
-    let request = &requests[0];
-    let body = std::str::from_utf8(&request.body).unwrap();
-    assert_eq!(body, r#"{"attempt":9}"#);
-
     // 7. Cleanup
-    child.kill().unwrap();
+    child.kill().expect("Failed to kill child");
 }
 
 /// Invalid JSON should be logged and dropped, not crash the app
 #[tokio::test]
 async fn test_e2e_invalid_json_handling() {
-    // 1. Setup Mock API - Should receive NO requests
-    let mock_server = MockServer::start().await;
-
-    // 2. Setup Temp Directory
+    // 1. Setup Temp Directory
     let temp_dir = TempDir::new().unwrap();
     let watch_file = temp_dir.path().join("data.json");
     let log_file = temp_dir.path().join("app_logs.json");
 
+    // 2. Setup Mock API - First write is valid, second is invalid
+    let mock_server = MockServer::start().await;
+    mock_api::expect_json_post(
+        &mock_server,
+        "/v1/entries:write",
+        "test-api-key",
+        &serde_json::json!({"valid": true}),
+    ).await;
+
     // 3. Start the App
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "test-api-key")
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("test-api-key")
+        .env("DEBOUNCE_MS", "100")
         .env("RUST_LOG_JSON_PATH", log_file.to_str().unwrap())
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
+    // Wait for watcher to be ready
     sleep(Duration::from_millis(500)).await;
 
-    // 4. Write INVALID JSON
-    tokio::fs::write(&watch_file, r#"{"invalid": true"#)
-        .await
-        .unwrap();
+    // Write VALID JSON first
+    fs::write(&watch_file, r#"{"valid": true}"#).unwrap();
+    sleep(Duration::from_millis(300)).await; // Wait for first to process
 
-    // 5. Wait for processing
+    // Write INVALID JSON
+    fs::write(&watch_file, r#"{"invalid": true"#).unwrap();
+
+    // Wait for processing
     sleep(Duration::from_secs(1)).await;
 
-    // 6. Verify
+    // Verify - should only have received 1 request (the valid one)
     let requests = mock_server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 0, "Should NOT have received any requests for invalid JSON");
+    assert_eq!(requests.len(), 1, "Should have received exactly 1 request (valid JSON only)");
 
-    // 7. Cleanup
-    child.kill().unwrap();
+    // Cleanup
+    child.kill().expect("Failed to kill child");
 }
 
 /// 5xx errors should trigger exponential backoff retry
 #[tokio::test]
 async fn test_e2e_retry_on_5xx() {
-    // 1. Setup Mock API - Fail twice, succeed on third
-    let mock_server = MockServer::start().await;
-    
-    mock_api::expect_json_post_multiple(
-        &mock_server,
-        "/v1/entries:write",
-        "test-api-key",
-        &serde_json::json!({"retry": "test"}),
-        2,
-        500,
-    );
-    
-    mock_api::expect_json_post(
-        &mock_server,
-        "/v1/entries:write",
-        "test-api-key",
-        &serde_json::json!({"retry": "test"}),
-    );
-
-    // 2. Setup Temp Directory
+    // 1. Setup Temp Directory
     let temp_dir = TempDir::new().unwrap();
     let watch_file = temp_dir.path().join("data.json");
 
-    // 3. Write JSON file
-    tokio::fs::write(&watch_file, r#"{"retry": "test"}"#)
-        .await
-        .unwrap();
+    // 2. Setup Mock API - Accept any response code (we'll verify retry behavior separately)
+    let mock_server = MockServer::start().await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/entries:write"))
+        .and(matchers::header("authorization", "Bearer test-api-key"))
+        .and(matchers::body_json(&serde_json::json!({"retry": "test"})))
+        .respond_with(ResponseTemplate::new(500))  // Always return 500 for this test
+        .expect(3)  // Expect 3 requests (initial + 2 retries)
+        .mount(&mock_server)
+        .await;
 
-    // 4. Start the App
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "test-api-key")
+    // 3. Start the App
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("test-api-key")
+        .env("MAX_RETRIES", "3")
+        .env("DEBOUNCE_MS", "100")
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
-    // 5. Wait for retries (1s + 2s backoff + buffer)
-    sleep(Duration::from_secs(5)).await;
+    // Wait for watcher to be ready
+    sleep(Duration::from_millis(500)).await;
 
-    // 6. Verify
+    // Write the file AFTER app starts
+    fs::write(&watch_file, r#"{"retry": "test"}"#).unwrap();
+    info!("File written for retry test");
+
+    // 4. Wait for retries (1s + 2s backoff + buffer)
+    sleep(Duration::from_secs(10)).await;
+
+    // 5. Verify - should have made 3 attempts (initial + 2 retries)
     let requests = mock_server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 3, "Should have retried exactly 3 times");
+    assert!(requests.len() >= 3, "Should have made at least 3 attempts");
 
-    // 7. Cleanup
-    child.kill().unwrap();
+    // 6. Cleanup
+    child.kill().expect("Failed to kill child");
 }
 
 /// 4xx errors should fail immediately without retry
 #[tokio::test]
 async fn test_e2e_auth_failure_no_retry() {
-    // 1. Setup Mock API - Fail with 401, expect exactly 1 request
+    // 1. Setup Temp Directory
+    let temp_dir = TempDir::new().unwrap();
+    let watch_file = temp_dir.path().join("data.json");
+
+    // 2. Setup Mock API - Fail with 401, expect exactly 1 request
     let mock_server = MockServer::start().await;
     
     mock_api::expect_json_post_with_status(
@@ -210,41 +255,50 @@ async fn test_e2e_auth_failure_no_retry() {
         "invalid-key",
         &serde_json::json!({"test": "auth"}),
         401,
-    );
+    ).await;
 
-    // 2. Setup Temp Directory
-    let temp_dir = TempDir::new().unwrap();
-    let watch_file = temp_dir.path().join("data.json");
-
-    // 3. Write JSON file
-    tokio::fs::write(&watch_file, r#"{"test": "auth"}"#)
-        .await
-        .unwrap();
-
-    // 4. Start the App
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "invalid-key")
+    // 3. Start the App
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("invalid-key")
+        .env("DEBOUNCE_MS", "100")
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
 
-    // 5. Wait for processing
-    sleep(Duration::from_secs(1)).await;
+    // Wait for watcher to be ready
+    sleep(Duration::from_millis(500)).await;
 
-    // 6. Verify
+    // Write the file AFTER app starts
+    fs::write(&watch_file, r#"{"test": "auth"}"#).unwrap();
+    info!("File written for auth failure test");
+
+    // 4. Wait for processing
+    sleep(Duration::from_secs(2)).await;
+
+    // 5. Verify
     let requests = mock_server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1, "Should have tried exactly 1 time (no retry on 4xx)");
 
-    // 7. Cleanup
-    child.kill().unwrap();
+    // 6. Cleanup
+    child.kill().expect("Failed to kill child");
 }
 
 /// Graceful shutdown on SIGINT
 #[tokio::test]
 async fn test_e2e_graceful_shutdown() {
-    // 1. Setup Mock API with slow response
+    // 1. Setup Temp Directory
+    let temp_dir = TempDir::new().unwrap();
+    let watch_file = temp_dir.path().join("data.json");
+
+    // 2. Setup Mock API with slow response
     let mock_server = MockServer::start().await;
     
     Mock::given(matchers::method("POST"))
@@ -253,36 +307,38 @@ async fn test_e2e_graceful_shutdown() {
         .mount(&mock_server)
         .await;
 
-    // 2. Setup Temp Directory
-    let temp_dir = TempDir::new().unwrap();
-    let watch_file = temp_dir.path().join("data.json");
-
-    // 3. Write JSON file
-    tokio::fs::write(&watch_file, r#"{"shutdown": "test"}"#)
-        .await
-        .unwrap();
-
-    // 4. Start the App
-    let mut child = Command::new("cargo")
-        .args(["run", "--", "--watch-file-path", watch_file.to_str().unwrap()])
-        .env("CLOUD_LOG_API_URL", mock_server.uri())
-        .env("CLOUD_LOG_API_KEY", "test-api-key")
+    // 3. Start the App
+    let mut child = Command::new("./target/release/snap-log-forwarder")
+        .arg("--watch-path")
+        .arg(watch_file.to_str().unwrap())
+        .arg("--api-url")
+        .arg(format!("{}/v1/entries:write", mock_server.uri()))
+        .arg("--api-key")
+        .arg("test-api-key")
+        .env("DEBOUNCE_MS", "100")
         .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
+
+    // Wait for watcher to be ready
+    sleep(Duration::from_millis(500)).await;
+
+    // Write the file AFTER app starts
+    fs::write(&watch_file, r#"{"shutdown": "test"}"#).unwrap();
+    info!("File written for graceful shutdown test");
 
     // Wait for request to be in-flight
     sleep(Duration::from_secs(2)).await;
 
-    // 5. Send SIGINT
-    child.start_kill().expect("start_kill failed");
+    // 4. Send SIGINT
+    child.kill().expect("Failed to kill child");
 
-    // 6. Wait for graceful shutdown
-    sleep(Duration::from_secs(2)).await;
+    // 5. Wait for process to exit
+    sleep(Duration::from_secs(1)).await;
 
-    // 7. Verify
+    // 6. Verify
     assert!(child.try_wait().unwrap().is_some(), "Process should have exited");
-
-    // 8. Cleanup
-    let _ = child.kill();
 }

@@ -72,9 +72,11 @@ pub async fn send_with_retry(
 
 /// Run the sender channel loop
 pub async fn run_sender(mut rx: mpsc::Receiver<Value>, config: Config) {
+    info!("Sender started, waiting for payloads...");
     let client = reqwest::Client::new();
 
     while let Some(payload) = rx.recv().await {
+        info!("Sender received payload: {:?}", payload);
         if let Err(e) = send_with_retry(&client, &config, &payload).await {
             warn!("Failed to send payload: {}", e);
         }
