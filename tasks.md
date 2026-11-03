@@ -112,3 +112,14 @@
 5. Use `tokio::signal::ctrl_c()` to wait for shutdown.
 6. On shutdown, log "Graceful shutdown initiated", drop the senders, and await the tasks.
 **Acceptance**: App runs, watches a dummy file, and shuts down cleanly on Ctrl+C.
+
+### Task 5.2: Implement E2E test infrastructure with guard pattern
+**Target**: `tests/e2e.rs`, `tests/app_guard.rs`
+**Steps**:
+1. Create `tests/app_guard.rs` with RAII-style `AppGuard` struct
+2. Implement `Drop` trait for automatic process cleanup on test failure
+3. Add `spawn_with_env()` method to start app with custom environment variables
+4. Add `AppBuilder` for fluent configuration API
+5. Update `tests/e2e.rs` to use guard pattern for all E2E tests
+6. Implement 6 comprehensive E2E tests covering: happy path, debouncing, invalid JSON, retry logic, auth failure, graceful shutdown
+**Acceptance**: All 6 E2E tests pass with guard pattern providing clean lifecycle management.
