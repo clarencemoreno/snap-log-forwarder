@@ -7,9 +7,8 @@ use tokio::time::Duration;
 use tracing::info;
 use std::fs;
 
-mod mock_api;
-mod app_guard;
-use app_guard::AppGuard;
+mod common;
+use common::{app_guard::AppGuard, mock_api};
 
 /// Happy path: Valid JSON file write results in single successful API call
 #[tokio::test]

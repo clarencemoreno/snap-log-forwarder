@@ -1,35 +1,49 @@
-# Change: Google Cloud Logging E2E Simulation (with expirable token auth)
+# Change: Provider-Neutral JSONL Log Forwarding with GCL Simulation
 
 ## Why
 
-We are setting up Google Cloud IAM permissions so `snap-log-forwarder` can push application and system logs directly to Google Cloud Logging (GCL) via the REST API. That permission setup is still in progress, but we cannot block development on it.
+`snap-log-forwarder` is an open-source companion to Titan-Trader, but it must remain useful as a general-purpose log forwarder. It should efficiently deliver records from configured local JSONL files without depending on which application produced or published them. Google Cloud Logging is the first target; the architecture should allow AWS or another sink to be added without changing file ingestion.
 
-Today the forwarder POSTs raw JSON payloads to a generic `CLOUD_LOG_API_URL` with a static bearer key. GCL has a specific wire contract (`POST /v2/entries:write`) and an OAuth2 authentication model based on **short-lived, expirable access tokens** (~1 hour TTL). Before real credentials exist, we need a full end-to-end test that simulates the entire GCL pipeline — endpoint contract, request/response shapes, token issuance, expiry, and refresh — using a local fake (Wiremock) so behavior is verified against the real API shape.
-
-This change defines **Phase 1: simulated GCL e2e**. It explicitly lays groundwork for **Phase 2: real-credentials e2e** (behind a feature flag), which will run once IAM is ready. Phase 2 is a non-goal here.
+The current application watches one path, parses the entire file as one JSON value, and posts it to a generic endpoint with a static bearer key. That does not fit append-only JSONL diagnostics such as Titan-Trader's `events.jsonl` and `application.jsonl`, and it does not implement GCL's `entries:write` contract. IAM setup is still in progress, so the GCL adapter needs a local Wiremock simulation. Production credentials are supplied through environment variables and interpreted by the selected provider adapter.
 
 ## What Changes
 
-- **New capability `gcl-payload-mapping`**: Convert validated JSON log lines into GCL `LogEntry` objects (`logName`, `resource.type="gce_instance"`, `timestamp`, `jsonPayload`, `severity`) and batch them into a single `entries:write` request body.
-- **New capability `gcl-auth-token`**: Introduce a `TokenSource` abstraction returning an **expirable access token** (default TTL 3600s, simulated by a local fake token generator). The sender attaches `Authorization: Bearer <token>` and proactively refreshes when the token is expired/expiring before sending; a 401 mid-flight also triggers one refresh + retry.
-- **New capability `gcl-e2e-tests`**: Full e2e suites (spawned binary + Wiremock fake GCL) covering: happy path, token expiry & refresh, 401 fail-fast vs. refresh, 5xx backoff retry, batching, and payload schema conformance.
-- **Config additions**: `GCL_PROJECT_ID`, `GCL_ENDPOINT` (override for tests; defaults to `https://logging.googleapis.com`), `GCL_LOG_NAME`, `TOKEN_SOURCE_URL` (fake token endpoint in simulation; real metadata/OAuth endpoint in Phase 2), `TOKEN_TTL_SKEW_SECS`.
-- Existing generic `CLOUD_LOG_API_URL` path remains untouched (non-breaking); GCL mode activates when `GCL_PROJECT_ID` is set.
+- Add a provider-neutral ingestion core that tails multiple configured JSONL files incrementally, preserving each source record and its source identity.
+- Define per-file checkpointing and recovery semantics, including startup backfill, partial lines, malformed records, truncation, rotation, retries, process restart, and acknowledgment before checkpoint advancement.
+- Add a sink adapter boundary for provider-specific payload mapping, authentication/signing, batching limits, and response/error classification.
+- Implement Google Cloud Logging first: map records to `LogEntry`, preserve source timestamps when present, batch `entries:write`, and simulate token acquisition/expiry/401 refresh with Wiremock.
+- Read credentials from environment variables behind provider-specific auth adapters. GCP supports `GCP_ACCESS_TOKEN`, `TOKEN_SOURCE_URL`, service-account JWT exchange via `GOOGLE_APPLICATION_CREDENTIALS`, and GCE metadata-server tokens. AWS mode uses standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, and `AWS_REGION` environment variables and signs requests with AWS SigV4. Never log credential values.
+- Keep the legacy generic endpoint mode compatible where practical. Provider selection is explicit and validated; GCL is not inferred only from an unrelated optional project ID.
+- Refresh renewable GCP credentials in the adapter; static environment tokens remain externally rotated. Simulation tokens do not establish production cloud authentication.
 
 ## Capabilities
 
 ### New Capabilities
-- `gcl-payload-mapping`: JSON line → GCL LogEntry conversion and `entries:write` batching.
-- `gcl-auth-token`: Expirable bearer token acquisition, caching, and refresh semantics.
-- `gcl-e2e-tests`: Simulated-GCL end-to-end test scenarios and harness requirements.
+- `jsonl-ingestion`: Incremental tailing of multiple JSONL sources with durable per-source delivery checkpoints and recovery behavior.
+- `provider-neutral-sinks`: Stable record/batch delivery interface and provider-specific auth, mapping, limits, and failure outcomes.
+- `gcl-payload-mapping`: Mapping source records to GCL `LogEntry` objects and `entries:write` batches.
+- `gcl-auth-token`: GCL bearer token acquisition from environment configuration, expiry/refresh behavior, and a simulated token source for tests.
+- `gcl-e2e-tests`: Local end-to-end tests for ingestion through the simulated GCL adapter.
 
 ### Modified Capabilities
-- None (core-functionality retry/shutdown semantics are reused as-is; only the transport target and auth source change).
+- `core-functionality`: Multiple input files, incremental JSONL semantics, delivery acknowledgment/checkpointing, and bounded shutdown flush.
 
 ## Impact
 
-- **Affected code**: `src/config.rs` (new env vars), new `src/gcl/` module (`payload.rs`, `client.rs`, `token.rs`), `src/sender.rs` (token-aware send path), `tests/` (new `gcl_e2e.rs`).
-- **Dependencies**: no new heavy deps expected; reuse `reqwest`, `serde_json`, `wiremock`, `tokio`. Possibly `chrono` for timestamp handling (already transitively available or add if needed).
-- **APIs**: outbound traffic now conforms to GCL `entries:write`; inbound surface unchanged.
-- **Risk**: low — additive; simulation runs entirely locally with no cloud credentials required.
-- **Follow-up (out of scope)**: Phase 2 real-credentials e2e gated by `#[ignore]` / `--ignored` and a `REAL_GCL_TESTS=1` env check, plus ADC/IAM workbook.
+- **Affected code**: `src/config.rs`, `src/watcher.rs` or a new tailing module, `src/processor.rs`, `src/sender.rs`, a provider-neutral sink interface, `src/gcl/`, and tests.
+- **Credentials**: GCP bearer token and AWS credential environment variables are consumed only by their provider adapters. Secrets are not persisted in checkpoints or emitted in logs. AWS uses SigV4, not a bearer token.
+- **Testing**: Phase 1 uses Wiremock only and requires no real cloud credentials. A separate opt-in live smoke test with real ADC/IAM or AWS credentials is required before production rollout.
+- **Non-goal**: This change does not implement every cloud provider. It establishes and validates the seam with GCL first; AWS adapter work may be a subsequent change if not included in this implementation.
+
+## Open Design Decisions To Resolve Before Implementation
+
+1. Choose provider selection/config shape (`SINK_PROVIDER` and provider-specific settings) and make invalid/missing credentials fail clearly at startup.
+2. Set startup behavior for existing file contents: backfill all complete records or start at EOF. Make it configurable if both use cases matter.
+3. Define checkpoint location, atomic persistence, and the at-least-once delivery contract. Checkpoints advance only after sink acknowledgment; stable record IDs/deduplication metadata should make replay observable and safe where supported. For crash-safe rotation, decide whether rotated files are retained until acknowledged or whether unread generations are spooled durably; an unlinked old file handle cannot be recovered after process exit.
+4. Define malformed-record policy (skip with durable diagnostic or pause source) and maximum line size.
+5. Select GCL monitored-resource configuration based on deployment host; do not assume `gce_instance` on every host.
+6. Define how GCP access tokens are refreshed when supplied as environment variables (external rotation/restart or a replaceable token-source interface).
+
+## Phase Boundary
+
+Phase 1 validates JSONL ingestion and the GCL adapter against local mocks. It does not prove live cloud authentication or delivery. Before production use, perform a separately authorized, opt-in smoke test using real provider credentials and verify received entries. AWS or other sink adapters should be addable without changes to the tailing/checkpoint core.

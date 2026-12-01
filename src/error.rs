@@ -15,9 +15,6 @@ pub enum AppError {
     #[error("Watch error: {0}")]
     Watch(#[from] notify::Error),
 
-    #[error("Config error: {0}")]
-    Config(String),
-
     #[error("Retry failed after max attempts")]
     RetryFailed,
 

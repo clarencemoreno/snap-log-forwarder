@@ -1,99 +1,83 @@
-# Design: GCL E2E Log Push Simulation
+# Design: Provider-Neutral JSONL Forwarding and GCL Simulation
 
 ## Context
 
-The forwarder currently ships validated JSON to a generic HTTP endpoint with a static bearer key (`src/sender.rs`). Google Cloud Logging requires:
+This open-source forwarder complements Titan-Trader but is not tied to Titan-Trader or to any particular log publisher. The intended inputs include `events.jsonl` and `application.jsonl` under the daily runtime diagnostics directory. Both are append-only JSON Lines streams; records can vary by schema version and carry their own `timestamp_utc`.
 
-1. `POST {endpoint}/v2/entries:write` with body `{ "entries": [LogEntry, ...] }`.
-2. OAuth2 bearer access tokens that **expire** (Google-issued tokens have ~1h TTL). Our simulation must model exactly this: an expirable, generated token — not long-running.
-3. Monitored resource (`gce_instance` in production; `global` fallback acceptable in tests) and RFC 3339 timestamps.
+The current implementation watches one file, reads the entire file, parses it as one JSON value, and posts that value with a static bearer key. It therefore cannot correctly ingest an accumulating JSONL stream, track progress across two files, or deliver provider-specific GCL requests. The change separates source ingestion from sink behavior and uses GCL as the first concrete adapter.
 
-IAM setup is pending, so Phase 1 simulates the entire GCL surface locally with Wiremock: one mock server plays both the fake token issuer (short-TTL JWT-like opaque tokens) and the fake `entries:write` receiver. Phase 2 (real credentials) swaps only the `TokenSource` implementation and default endpoints — no test-harness changes.
+## Goals
 
-## Goals / Non-Goals
+- Incrementally tail multiple JSONL files, parse complete records independently, and preserve source identity, payload, and source timestamp.
+- Define replay-safe per-file checkpoints and explicit delivery outcomes.
+- Batch efficiently while respecting provider entry, byte, and time limits.
+- Implement a provider adapter boundary so GCL can be replaced or supplemented by AWS and other sinks without changing ingestion.
+- Simulate GCL requests and expiring tokens locally with Wiremock; no live credentials or cloud calls in the normal test suite.
+- Consume credentials from environment variables without logging or persisting secrets.
 
-**Goals:**
-- Faithful emulation of the GCL `entries:write` REST contract in e2e tests.
-- Expirable-token lifecycle fully exercised: issuance → cached use → expiry detection → refresh → re-use; plus server-side 401-on-expired behavior.
-- Preserve existing retry/backoff/fail-fast semantics from `core-functionality`.
-- Zero cloud dependency for Phase 1 CI runs.
+## Non-Goals
 
-**Non-Goals:**
-- Real GCP calls, ADC discovery, service-account JSON parsing (Phase 2).
-- `logs.write` quota handling / partial-success (`WriteLogEntriesResponse` per-entry errors) beyond shape validation.
-- Changing the generic `CLOUD_LOG_API_URL` mode.
+- Supporting every cloud provider in this change.
+- Exactly-once delivery across process crashes; the checkpoint model provides at-least-once delivery.
+- Inferring a monitored resource identity for every possible host without configuration.
+- Treating a mock test as proof of live cloud access.
 
 ## Decisions
 
-### D1: Single Wiremock server fakes both GCL and the token issuer
+### D1: Multiple incremental JSONL sources
 
-**Decision:** One `MockServer` registers routes:
-- `POST /token` → returns `{"access_token": "...", "expires_in": <ttl>, "token_type": "Bearer"}` (OAuth2 shape).
-- `POST /v2/entries:write` → validates `Authorization` header against currently-valid fake tokens; returns 200 `{"entries":[...]}` echo, or 401 for expired/unknown tokens, or scripted 5xx/4xx.
+Configuration accepts multiple source paths, including the two Titan-Trader diagnostics files. Each source has independent identity, read offset, partial-line buffer, and checkpoint. The reader emits only complete newline-terminated records; incomplete trailing bytes remain buffered until the next append. Each complete line is parsed independently, so schema variation across records is allowed.
 
-**Why:** Matches how real deployment hits two hosts (`oauth2.googleapis.com` / metadata + `logging.googleapis.com`) while keeping one base URL override simple in config (`GCL_ENDPOINT`, `TOKEN_SOURCE_URL`). Wiremock supports stateful scenario chains (`Given/When/Then` scenarios) which we use to flip token validity over time without sleeps tied to wall-clock expiry.
+Startup behavior must be explicit: `backfill` begins from the start of existing files; `tail` begins at EOF. The default is chosen and documented before implementation. Detect file identity changes, truncation, and rotation. On rotation, finish readable complete records from the old file when possible and continue from the replacement; never silently reuse an offset against a different file. Enforce a configurable maximum line size.
 
-**Alternatives considered:**
-- Two separate mock servers — more realistic but doubles port plumbing for no behavioral gain. Rejected.
-- Real short JWTs with signature verification — unnecessary; GCL accepts opaque tokens; expiry logic lives client-side + 401 path. Rejected for complexity.
+Malformed JSON must not block all later records. Record a sanitized diagnostic with source and line/offset; advance past malformed lines only according to the documented poison-record policy. Do not log full sensitive payloads by default.
 
-### D2: Token TTL is configurable and *short* in tests; client uses skew-based proactive refresh
+### D2: Acknowledged, at-least-once checkpoints
 
-**Decision:** `TokenSource` caches `(access_token, expires_at = now + expires_in - skew)`. `TOKEN_TTL_SKEW_SECS` default 60. In e2e tests the fake issuer returns `expires_in: 2` (seconds) so expiry is exercised quickly; production default remains ~3600s from Google's response. Refresh is triggered when `now >= expires_at` before sending, and once on a 401 response.
+Persist a checkpoint per source atomically. The checkpoint records source identity and the byte offset through the last record acknowledged by the sink. Advance only after the sink reports acceptance. On crash between remote acceptance and checkpoint persistence, replay is possible; use a stable record identifier derived from source identity plus byte offset (and pass it as labels/metadata where supported). Do not claim exactly-once semantics.
 
-**Why:** The requirement is an expirable, generated, non-long-running token (~1h). Proactive refresh avoids thundering-herd 401s; single reactive refresh bounds worst-case latency. Skew prevents boundary races.
+Sink outcomes distinguish accepted, retryable, and permanently rejected records/batches. Retryable batches retain their checkpoint position and use bounded backoff. Permanent rejection follows an explicit policy (durable dead-letter/diagnostic or operator-visible pause); it must not silently advance the checkpoint.
 
-**Alternatives considered:**
-- Refresh only on 401 — simpler but every expiry costs a failed request; rejected.
-- Background timer task refreshing ahead of time — extra task lifecycle complexity for a single-token workload; rejected as YAGNI.
+The live process retains and drains an old file handle when it detects path replacement. A crash after rotation can still lose an unread generation if the writer unlinks the renamed file and it is no longer discoverable at restart. Production rotation safety therefore requires either retaining rotated files until acknowledged or adding a durable spool/discoverable-generation index; current checkpoints alone cannot recover an unlinked inode.
 
-### D3: Payload mapping — each watched-file JSON object becomes one LogEntry
+### D3: Provider-neutral sink interface
 
-**Decision:** On a validated file event, the processor emits entries mapped as:
-```json
-{
-  "logName": "projects/{project_id}/logs/{GCL_LOG_NAME}",
-  "resource": {"type": "gce_instance", "labels": {"instance_id": ..., "zone": ..., "project_id": ...}},
-  "timestamp": "<RFC3339 UTC, read-time>",
-  "severity": "INFO",
-  "jsonPayload": { ...original object... }
-}
-```
-Batching: entries accumulated up to `GCL_BATCH_MAX_ENTRIES` (default 100) or `GCL_BATCH_FLUSH_MS` (default 1000), whichever first, then sent as one `entries:write`. If the watched file contains a top-level JSON array, each element maps to one entry (naturally exercises batching).
+The core passes source records and metadata to a sink adapter. The adapter owns provider mapping, authentication/signing, request limits, and response classification. The core owns tailing, checkpoints, source identity, batching orchestration, retry scheduling, and shutdown drain. Batch flush considers maximum entries, serialized bytes, and elapsed time.
 
-**Why:** Mirrors Ops Agent conventions; keeps original payload intact under `jsonPayload` (lossless); array support lets a single write produce multiple entries to prove batching in e2e.
+Provider selection is explicit (for example `SINK_PROVIDER=gcp|aws|http`) and validates required settings at startup. AWS support uses SigV4 and standard AWS environment credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, `AWS_REGION`). It is not represented as a bearer-token provider. GCP uses a bearer access token from `GCP_ACCESS_TOKEN` or an interchangeable token source. Environment-only tokens need an explicit refresh/rotation strategy because process environment values do not refresh themselves.
 
-**Alternatives considered:**
-- Whole file as a single `jsonPayload` (current behavior) — loses per-line granularity and batch testing surface. Rejected for GCL mode only.
-- `textPayload` fallback for non-JSON lines — out of scope; invalid JSON stays dropped per core spec.
+### D4: GCL mapping and resource configuration
 
-### D4: Module layout & DI seam
+GCL sends `POST {GCL_ENDPOINT}/v2/entries:write` with `{ "entries": [...] }`. Each source record is preserved under `jsonPayload`; source `timestamp_utc` is used as `timestamp` when valid, otherwise a documented ingestion-time fallback is used. Carry a configurable source label/log name so records from the two files remain distinguishable. Preserve stable record ID as a label/insert identifier where valid and supported.
 
-**Decision:** New `src/gcl/` module:
-- `payload.rs` — pure functions `to_log_entries(&Value, &GclConfig) -> Vec<Value>` (unit-testable, no I/O).
-- `token.rs` — `#[async_trait] trait TokenSource { async fn token(&mut self) -> Result<String> }` with `MockTokenSource` (automock) and `HttpTokenSource` (POSTs to `TOKEN_SOURCE_URL`, parses `expires_in`).
-- `client.rs` — `GclClient { http, cfg, tokens }` implementing `write_entries(batch)` with the retry policy delegated to existing backoff logic; 401 → refresh once → retry; 4xx (non-401) → fail fast; 5xx → backoff.
+Set `logName`, severity (use a recognized record severity when mapped, otherwise `INFO`), and monitored resource. Resource type and labels are configurable or selected by a host-aware detector; `gce_instance` must not be assumed on arbitrary hosts. Tests may use `global`.
 
-`sender.rs` selects `GclClient` when `GCL_PROJECT_ID` is set, else legacy path.
+### D5: Environment credentials and token lifecycle
 
-**Why:** Keeps the proven retry loop untouched; auth concerns isolated behind one trait so Phase 2 replaces only `HttpTokenSource` (with ADC/metadata) without touching client or tests.
+Provider adapters read only their documented environment variables. No credential value is included in tracing, error text, checkpoints, or test snapshots. GCP authentication is isolated behind `src/gcl/auth.rs`. Credential selection is deterministic: static `GCP_ACCESS_TOKEN`, then `SNAP_LOG_FORWARDER_CREDENTIAL` (with `GOOGLE_APPLICATION_CREDENTIALS` as a compatibility alias), then `TOKEN_SOURCE_URL`, then GCE metadata (overridable with `GCE_METADATA_TOKEN_URL` for controlled tests). The credential file supports service-account JSON and authorized-user ADC JSON. Service-account auth signs an RS256 JWT for the Logging write scope; authorized-user ADC exchanges its refresh token. GCE auth uses the metadata server's required `Metadata-Flavor: Google` header. Renewable providers cache tokens only until skew-adjusted expiry. Simulation uses a local fake issuer and must remain independent of cloud credentials.
 
-### D5: E2E harness extends existing binary-spawn pattern
+Cache tokens only until their skew-adjusted expiry. Ensure test skew is less than the fake token TTL. On GCL 401, invalidate the cached token, refresh once, and retry the same batch once; a second 401 is permanent auth failure. Other 4xx fail fast; 5xx/timeouts are retryable under bounded backoff. AWS signing uses the current environment credentials and applies AWS-specific error classification.
 
-**Decision:** Reuse the established pattern (`tests/e2e.rs`, app guard): spawn compiled binary with env pointing `GCL_ENDPOINT` and `TOKEN_SOURCE_URL` at the Wiremock base URL. New file `tests/gcl_e2e.rs`. Assertions via `MockServer::received_requests()` parsed as JSON, checking schema fields, entry counts, and Authorization header equality across phases. Scenario-chained mocks simulate: token valid → expired (401) → refreshed token accepted.
+### D6: Local GCL simulation
 
-**Why:** Tests the real process incl. config parsing and shutdown; consistent with repo convention.
+Use a per-test Wiremock server for `/token` and `/v2/entries:write`. No cloud credentials are needed. Exercise mapped fields, source timestamps/identity, token caching and refresh, 401 recovery, 4xx fail-fast, 5xx retry, and batch size/byte/time constraints. E2E tests spawn the actual binary and exercise multiple files, interleaved appends, restart/checkpoint recovery, rotation/truncation, partial final lines, malformed records, and graceful shutdown flush.
 
-## Risks / Trade-offs
+### D7: Live provider validation is separate
 
-- **Timing flakiness with 2s TTL tokens** → mitigated by scenario-based (not clock-based) server-side validity plus generous assertion timeouts; client skew makes proactive refresh deterministic.
-- **Wiremock scenario state leaking between tests** → each test starts its own `MockServer` instance (fresh state).
-- **Schema drift vs. real GCL** → payload fixtures copied from GCL v2 docs into unit tests; Phase 2 real-credentials run is the ultimate check (documented follow-up).
-- **Backpressure**: bounded channel sizes unchanged; large batches could block sender — capped by `GCL_BATCH_MAX_ENTRIES`.
+The default test suite is offline. Before production rollout, run an explicitly enabled smoke test against the selected provider using real credentials from environment/credential chain. Verify a harmless test log in the intended project/account and confirm auth, resource mapping, quotas, and observed delivery. GCL mock tests do not complete this gate.
 
-## Migration / Rollout
+## Risks and Trade-offs
 
-1. Land specs + tasks (this change).
-2. Implement modules with unit tests; legacy mode unaffected.
-3. Add `tests/gcl_e2e.rs`; wire into CI (no secrets needed).
-4. After IAM ready: open follow-up change `gcl-real-e2e` (Phase 2) gated by `REAL_GCL_TESTS=1` + `#[ignore]`.
+- At-least-once delivery can duplicate a record after remote acceptance but before checkpoint persistence; stable IDs improve deduplication/traceability but do not guarantee provider deduplication.
+- Rotation behavior varies by OS and writer; tests must cover replacement and truncation, and implementation must not assume inode semantics are identical on all platforms.
+- Holding large records or a slow sink can grow memory; cap line size, batch bytes, channel capacity, and retry retention.
+- Static `GCP_ACCESS_TOKEN` values can expire without automatic refresh; renewable token providers refresh automatically and the operator must grant them the required Logging permissions.
+- Provider SDK behavior and authentication requirements differ; keep them inside adapters and test their contracts independently.
+
+## Migration
+
+1. Finalize the open design decisions in the proposal.
+2. Implement multi-source JSONL reading and checkpoint semantics with fake-sink tests.
+3. Add the sink contract and GCL adapter, retaining the legacy HTTP mode if compatibility is required.
+4. Add GCL Wiremock e2e coverage and document GCP/AWS environment variables.
+5. Run offline tests; then perform a separately authorized live smoke test before production use.
