@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use notify::{EventKind, RecommendedWatcher, Watcher};
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::info;
 use crate::config::Config;
 use crate::error::AppError;
 

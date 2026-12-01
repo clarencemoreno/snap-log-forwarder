@@ -29,7 +29,7 @@ On a 1GB Free-Tier VM (like GCP `e2-micro` or AWS `t3.micro`), a standard cloud 
 
 **Enter Snap.**
 
-Snap is a purpose-built, single-binary Rust alternative. It does **one thing perfectly**: it watches a local JSON file for changes and reliably pushes the payload to your cloud logging API.
+Snap is an open-source, single-binary Rust log forwarder. It tails one or more append-only JSONL files and sends records to a configurable logging sink. Google Cloud Logging is the first sink; the ingestion and checkpoint pipeline is designed to support additional providers.
 
 - 🪶 **Tiny Footprint:** Runs in **< 8MB of RAM**. (95% less than the alternatives).
 - ⚡ **Blazing Fast:** Boots and starts shipping in **< 50ms** thanks to `tokio`.
@@ -59,40 +59,96 @@ curl -sL https://github.com/your-username/snap-log/releases/latest/download/snap
 chmod +x /usr/local/bin/snap
 ```
 
-#### 2. Configure via Environment Variables
-Snap is configured entirely via environment variables (or a `.env` file). Create `/etc/snap/.env`:
+#### 2. Configure the GCP sink
+The GCL mode reads multiple JSONL paths from `SOURCE_PATHS`, separated by commas. For a Titan-Trader diagnostics setup:
 
 ```env
-WATCH_FILE_PATH=/var/log/app/events.json
-CLOUD_LOG_API_URL=https://logging.googleapis.com/v1/entries:write
-CLOUD_LOG_API_KEY=your-secret-api-key-or-token
-DEBOUNCE_MS=500
+SINK_PROVIDER=gcp
+SOURCE_PATHS=/absolute/path/to/daily-runtime/diagnostics/events.jsonl,/absolute/path/to/daily-runtime/diagnostics/application.jsonl
+STARTUP_POLICY=backfill
+CHECKPOINT_PATH=/absolute/path/to/snap-log-forwarder/checkpoints.json
+GCL_PROJECT_ID=your-project-id
+GCL_LOG_NAME=titan-trader-diagnostics
+GCL_RESOURCE_TYPE=global
+GCP_ACCESS_TOKEN=short-lived-token-injected-by-your-credential-manager
+GCL_BATCH_MAX_ENTRIES=100
+GCL_BATCH_MAX_BYTES=524288
+GCL_BATCH_FLUSH_MS=1000
 MAX_RETRIES=3
 ```
 
-#### 3. Hook it into Systemd
-Use the provided `snap.service` file to run it as a resilient background daemon:
+`STARTUP_POLICY=backfill` forwards existing complete records on first run; `tail` begins at the current end. Acknowledged byte offsets are stored per source in the checkpoint file. Delivery is at least once, so a crash after cloud acceptance but before checkpoint persistence can replay a record. Invalid complete JSON lines are skipped with a warning; partial final lines wait for their newline. During live rotation, Snap drains the old open file handle before the replacement. For crash-safe rotation, retain rotated files until delivery is acknowledged; a process cannot recover an unlinked old generation from an offset checkpoint alone.
 
-```bash
-# Copy the service file (included in this repo)
-sudo cp snap.service /etc/systemd/system/snap.service
+GCP authentication is handled by a dedicated token adapter. It selects the first configured option in this order: `GCP_ACCESS_TOKEN` (static bearer token), `SNAP_LOG_FORWARDER_CREDENTIAL` (service-account or authorized-user credential JSON file path or raw JSON), `GOOGLE_APPLICATION_CREDENTIALS` (compatibility alias for that credential JSON), `TOKEN_SOURCE_URL` (external token broker), then the GCE metadata server. Service-account JSON is exchanged using a short-lived RS256 JWT; authorized-user JSON refreshes using its OAuth refresh token. The metadata URL defaults to `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`; `GCE_METADATA_TOKEN_URL` can override it for controlled testing. Refreshable tokens are cached until ten minutes before expiry by default, so typical one-hour tokens refresh after about 50 minutes; configure `TOKEN_TTL_SKEW_SECS` to change the margin. Static `GCP_ACCESS_TOKEN` values do not refresh and must be rotated externally. On GCE, grant the attached service account permission to write logs and configure suitable VM access scopes. The local E2E simulation uses `TOKEN_SOURCE_URL` with a fake issuer and does not require Google credentials. Never put real keys or tokens in source control or logs.
 
-# Reload, enable, and start
-sudo systemctl daemon-reload
-sudo systemctl enable snap
-sudo systemctl start snap
-```
-
-*(Pro Tip: Use the `user_data.sh` script in the `deploy/` folder to automatically hook Snap into your VM on first boot via Cloud-Init!)*
+AWS credentials use a different signing protocol (SigV4); the AWS sink is not implemented yet. Its planned environment inputs are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, and `AWS_REGION`. It will be a provider adapter and will not use a GCP-style bearer token.
 
 ---
 
 ### ⚙️ How It Works (Under the Hood)
 
-1. **Watch**: Snap watches the *parent directory* of your target file. This elegantly handles "atomic saves" (where editors write to a temp file and rename it).
-2. **Debounce**: Rapid file writes are coalesced into a single event (default: 500ms) to prevent API spam.
-3. **Process**: The file is read asynchronously and validated as JSON. Invalid JSON is safely logged and dropped (no crashes).
-4. **Ship**: The payload is sent via HTTP POST. If the API returns a 5xx error, Snap applies an exponential backoff retry loop. 4xx errors fail immediately to save resources.
+1. **Tail**: Snap polls each configured JSONL source independently and emits only complete lines.
+2. **Track**: Each source has its own checkpoint. Checkpoints advance only after the sink acknowledges a batch.
+3. **Batch**: Records are grouped by count, serialized size, and flush interval.
+4. **Ship**: The GCL adapter maps records to `entries:write`, preserves valid `timestamp_utc` values and source identity, and handles token expiry, 401 refresh, and bounded 5xx retries.
+5. **Recover**: Restart resumes from acknowledged offsets. File replacement or observed truncation resets that source to byte zero.
+
+### Make commands
+
+Run these commands from the repository root. Rust/Cargo is required for all commands; `openspec` is required for the OpenSpec validation target.
+
+| Command | What it does |
+| --- | --- |
+| `make check` | Compiles the project with `cargo check`. |
+| `make unit-test` or `make test-unit` | Runs unit tests in the library and binary targets only. |
+| `make test-integration` | Runs the legacy E2E tests and the GCL E2E tests. |
+| `make test` | Runs the full Rust test suite: unit and integration tests. |
+| `make test-gcl-e2e` | Runs the GCL end-to-end simulation against local Wiremock endpoints. It does not contact Google or need cloud credentials. |
+| `make validate-gcl-openspec` | Strictly validates the GCL OpenSpec change. |
+| `make run-real-gcl GCL_PROJECT_ID=your-project-id` | Builds and starts the real GCL forwarder against the two default Titan-Trader diagnostics files. It sends records to Google Cloud Logging. |
+
+#### Run the real forwarder
+
+Before starting it, enable the Cloud Logging API in the target project and grant the credential principal permission to write logs (typically `roles/logging.logWriter`). Configure authentication using one supported method:
+
+- `SNAP_LOG_FORWARDER_CREDENTIAL` set to a credential JSON file path or raw JSON. It can point to a service-account key (JWT exchange) or user ADC file (refresh-token exchange). This app-specific variable keeps the forwarder's credential choice explicit and separate from other Google tooling.
+- On a GCE VM, attach a service account with Logging write permission and suitable VM access scopes. The adapter obtains and refreshes tokens from the metadata server.
+- `GCP_ACCESS_TOKEN` for a short manual run. This token is static and must be rotated externally.
+- `TOKEN_SOURCE_URL` for an external token broker.
+
+For laptop authentication with your active Google user account, create Application Default Credentials from the command line:
+
+```bash
+gcloud auth application-default login
+export SNAP_LOG_FORWARDER_CREDENTIAL="$(gcloud info --format='value(config.paths.global_config_dir)')/application_default_credentials.json"
+make run-real-gcl GCL_PROJECT_ID=your-project-id
+```
+
+The signed-in user must have Cloud Logging write permission in the target project. Alternatively, set `SNAP_LOG_FORWARDER_CREDENTIAL=/secure/path/service-account.json` to use a service-account key.
+
+The command defaults to `STARTUP_POLICY=tail`: on a fresh checkpoint it skips the files' current contents and sends new complete lines as they are appended. Existing checkpoints resume at their saved offsets. Press Ctrl+C in the same terminal to request a graceful drain; successful shutdown logs `GCL JSONL forwarder shutdown complete`. `make run-real-gcl` executes the binary directly so it receives the interrupt signal. If it exits with `token provider request failed`, configure a supported credential source; on a laptop the default GCE metadata server is unavailable.
+
+To backfill existing Titan-Trader logs, stop any currently running forwarder with Ctrl+C, then run:
+
+```bash
+make run-real-gcl GCL_PROJECT_ID=your-project-id STARTUP_POLICY=backfill \
+  CHECKPOINT_PATH=/tmp/titan-trader-backfill-checkpoints.json
+```
+
+The separate checkpoint starts both source files from byte zero, sends existing complete lines, then continues forwarding new lines. This writes real entries to Google Cloud Logging and may create duplicates if these records were already forwarded.
+
+Override sources, checkpoint, log name, or startup policy by passing Make variables:
+
+```bash
+make run-real-gcl GCL_PROJECT_ID=your-project-id \
+  EVENTS_LOG=/data/events.jsonl APPLICATION_LOG=/data/application.jsonl \
+  CHECKPOINT_PATH=/data/snap-checkpoints.json \
+  GCL_LOG_NAME=titan-trader-diagnostics STARTUP_POLICY=backfill
+```
+
+`backfill` reads existing complete lines from the beginning only when the source has no saved offset. It resumes existing checkpoints rather than replaying acknowledged records. Use a separate checkpoint file if you intentionally need a full replay, since replay can create duplicate Cloud Logging entries.
+
+Cargo prints a separate result for each test target. A target that only contains helpers and no `#[test]` functions can show `0 passed`; those helpers are stored under `tests/common/` so Cargo does not run them as standalone test targets. Doc-tests can also report zero when there are no Rust documentation examples.
 
 ---
 

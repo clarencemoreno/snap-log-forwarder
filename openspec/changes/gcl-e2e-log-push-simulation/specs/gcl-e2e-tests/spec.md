@@ -1,56 +1,65 @@
 ## Purpose
 
-Defines the Phase 1 end-to-end test suite that simulates Google Cloud Logging locally (Wiremock fake GCL endpoint + fake expirable-token issuer) and verifies the full forwarder pipeline: watch → validate → map → authenticate → batch → send → retry/shutdown.
+Defines offline end-to-end tests for multiple JSONL sources and the first concrete provider adapter, Google Cloud Logging. These tests validate the provider boundary and local behavior; they do not prove real cloud credentials or delivery.
 
 ## ADDED Requirements
 
-### Requirement: Simulated GCL Harness
+### Requirement: Multi-Source JSONL Harness
 
-The E2E suite SHALL start one Wiremock `MockServer` per test acting as both the token issuer (`POST /token`, OAuth2 response shape with configurable short `expires_in`) and the GCL receiver (`POST /v2/entries:write`, validating Authorization headers), and SHALL spawn the compiled `snap-log-forwarder` binary with `GCL_ENDPOINT` and `TOKEN_SOURCE_URL` pointed at the mock base URL. No real cloud credentials may be required.
+The suite SHALL spawn the compiled binary with two temporary JSONL files configured as separate sources and one local Wiremock server acting as fake token issuer and GCL receiver. Normal tests SHALL require no cloud credentials and SHALL make no external network calls.
 
-#### Scenario: Mock server hosts both routes
-- **WHEN** a GCL e2e test runs
-- **THEN** `/token` and `/v2/entries:write` are registered on the same mock server and the spawned binary targets them via env vars only
+#### Scenario: Interleaved sources
+- **WHEN** complete records are appended alternately to both files
+- **THEN** every record is delivered with correct source identity and original payload/timestamp
 
-### Requirement: Happy Path Delivery Test
+### Requirement: Incremental Record Handling
 
-The suite SHALL include `test_gcl_e2e_happy_path`: writing a valid JSON log file results in exactly one `entries:write` request whose body passes GCL schema validation (`entries[]` with `logName`, `resource.type`, `resource.labels.project_id`, RFC 3339 `timestamp`, `jsonPayload` equal to source object) and carries a Bearer token previously issued by `/token`.
+The suite SHALL cover a partial final line completed by a later append, malformed JSON followed by a valid record, configured startup backfill/tail behavior, and maximum line size handling.
 
-#### Scenario: Schema-conformant delivery
-- **WHEN** the happy path test completes
-- **THEN** the mock received 1 `entries:write` with valid schema, 1 token fetch, and the binary exits cleanly on SIGINT
+#### Scenario: Partial line completed
+- **WHEN** a JSON record is appended in two chunks with newline arriving in the second chunk
+- **THEN** it is delivered once after becoming a complete line
 
-### Requirement: Token Expiry And Refresh Tests
+#### Scenario: Malformed line does not hide later data
+- **WHEN** an invalid complete line is followed by a valid record
+- **THEN** the malformed-record policy is surfaced and the valid record remains processable
 
-The suite SHALL include tests using a short-TTL fake token:
-- `test_gcl_e2e_proactive_refresh`: after TTL+skew elapses, the next batch uses a newly fetched token without any 401 occurring.
-- `test_gcl_e2e_401_reactive_refresh`: scenario-chained mock rejects the first token with 401 and accepts the refreshed token; the batch is delivered in exactly two `entries:write` attempts.
-- `test_gcl_e2e_persistent_401_bounded`: mock always returns 401; the client performs at most one refresh and drops the batch (no infinite loop).
+### Requirement: Checkpoint and File Lifecycle Tests
 
-#### Scenario: Expired token triggers refresh not failure
-- **WHEN** the proactive-refresh test lets the cached token expire between two writes
-- **THEN** token fetch count is 2, entry-write count is 2, and no 401 was returned by the mock
+The suite SHALL verify per-source checkpoint persistence, restart recovery, truncation, file replacement/rotation, and graceful shutdown flush. Checkpoints SHALL advance only for records accepted by the sink.
 
-### Requirement: Retry And Fail-Fast Tests
+#### Scenario: Restart replays only unacknowledged records
+- **WHEN** the process restarts after some records were acknowledged and others were not
+- **THEN** acknowledged offsets are not resent unnecessarily and unacknowledged records are retried, subject to the documented at-least-once crash window
 
-The suite SHALL include `test_gcl_e2e_5xx_backoff` (500, 500, 200 → 3 attempts, exponential delays) and `test_gcl_e2e_400_fail_fast` (400 → 1 attempt, batch dropped).
+#### Scenario: Rotation does not skip records
+- **WHEN** a source file is replaced or truncated
+- **THEN** records are handled according to the rotation policy without applying an old offset to unrelated file contents
 
-#### Scenario: Transient outage recovered
-- **WHEN** the mock returns 500 twice then 200
-- **THEN** the batch is eventually accepted with backoff ≥ 1s between attempts
+### Requirement: GCL Contract, Authentication, and Retry Tests
 
-### Requirement: Batching Tests
+The suite SHALL test schema-conformant `entries:write`, source timestamp preservation, sanitized credentials, token caching/refresh, 401 bounded refresh, 4xx permanent failure, and 5xx retry using Wiremock.
 
-The suite SHALL include `test_gcl_e2e_batch_by_size` (file containing an array of > `GCL_BATCH_MAX_ENTRIES` objects → multiple requests each ≤ max) and `test_gcl_e2e_batch_by_time` (slow trickle of writes → entries coalesced into fewer requests than writes).
+#### Scenario: 401 refresh bounded
+- **WHEN** the first token receives 401 and the refreshed token succeeds
+- **THEN** the same batch is accepted after one refresh and retry
 
-#### Scenario: Size split correct
-- **WHEN** a 150-element array is written with max entries = 100
-- **THEN** requests contain 100 and 50 entries respectively, no entry duplicated or lost
+#### Scenario: 5xx retry preserves checkpoint
+- **WHEN** the mock returns 500 then 200
+- **THEN** the same records are retried and their offsets advance only after 200
 
-### Requirement: Phase 2 Seam Documented
+### Requirement: Provider Boundary
 
-The suite SHALL define (as skipped/commented scaffolding or `#[ignore]`-tagged stubs) where the real-credentials e2e will attach: identical scenarios run against `https://logging.googleapis.com` gated by `REAL_GCL_TESTS=1`, added by the follow-up change `gcl-real-e2e`.
+Tests SHALL exercise the provider-neutral sink outcome contract independently from GCL-specific mapping. AWS SigV4 behavior may be covered by deterministic signing tests without contacting AWS. Adding AWS SHALL NOT require changing JSONL tailing or checkpoint semantics.
 
-#### Scenario: Real-mode stub inert in CI
-- **WHEN** `cargo test` runs without `REAL_GCL_TESTS=1`
-- **THEN** no network traffic leaves the machine and all GCL e2e tests pass against mocks only
+#### Scenario: Provider adapter isolation
+- **WHEN** a different sink adapter is selected
+- **THEN** source parsing and checkpoint behavior remain provider-independent
+
+### Requirement: Live Smoke Test Is Explicit
+
+Any live provider smoke test SHALL be opt-in, clearly separated from normal tests, and guarded by explicit configuration and credential checks. It SHALL not run in the default test suite.
+
+#### Scenario: Default tests stay offline
+- **WHEN** the normal test suite runs
+- **THEN** no cloud credentials are required and no traffic leaves the local test harness

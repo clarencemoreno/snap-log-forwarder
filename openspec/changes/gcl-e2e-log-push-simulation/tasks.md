@@ -1,61 +1,66 @@
-# Tasks: GCL E2E Log Push Simulation
+# Tasks: Provider-Neutral JSONL Forwarding with GCL Simulation
 
-## 1. Configuration (GCL mode)
+## 0. Resolve Design Decisions
 
-- [ ] 1.1 Add to `src/config.rs` (all optional; GCL mode activates when `gcl_project_id` is set):
-  - `gcl_project_id` (env: `GCL_PROJECT_ID`)
-  - `gcl_endpoint` (env: `GCL_ENDPOINT`, default `https://logging.googleapis.com`)
-  - `gcl_log_name` (env: `GCL_LOG_NAME`, default `snap-log-forwarder`)
-  - `token_source_url` (env: `TOKEN_SOURCE_URL`)
-  - `token_ttl_skew_secs` (env: `TOKEN_TTL_SKEW_SECS`, default 60)
-  - `gcl_batch_max_entries` (env: `GCL_BATCH_MAX_ENTRIES`, default 100)
-  - `gcl_batch_flush_ms` (env: `GCL_BATCH_FLUSH_MS`, default 1000)
-- [ ] 1.2 Add `Config::is_gcl_mode()` helper + unit tests for defaults/parsing
-- [ ] 1.3 Verify with `cargo check` / `cargo test config`
+- [x] 0.1 Choose config shape for multiple source paths and `SINK_PROVIDER` selection; define required/optional values per provider.
+- [x] 0.2 Decide startup backfill default (`backfill` or `tail`), checkpoint location/format, maximum line size, poison-record policy, and permanent-rejection handling.
+- [x] 0.3 Specify portable rotation/truncation behavior and stable record ID format; document at-least-once semantics. Live rotation is handled, but crash recovery for an unlinked old generation still needs retained files or a durable spool.
+- [x] 0.4 Decide GCP environment-token refresh/rotation behavior and GCL monitored-resource configuration for supported deployment hosts.
 
-## 2. Payload Mapping (`src/gcl/payload.rs`)
+## 1. Provider-Neutral Configuration and Contracts
 
-- [ ] 2.1 Implement `to_log_entries(&Value, &Config) -> Vec<Value>`: object maps to 1 entry; array expands to N entries
-- [ ] 2.2 Build entry fields: `logName`, `resource` (`type: "gce_instance"`, labels `project_id`, `instance_id`, `zone`; instance metadata env-overridable for tests via `GCE_INSTANCE_ID`, `GCE_ZONE`), RFC 3339 UTC `timestamp`, `severity: "INFO"`, `jsonPayload` verbatim
-- [ ] 2.3 Unit tests: lossless payload, required fields present, array expansion, timestamp format
-- [ ] 2.4 Declare `pub mod gcl;` in `src/lib.rs`
+- [ ] 1.1 Add config for multiple JSONL sources, checkpoint storage, startup policy, batch entry/byte/time limits, provider selection, and provider-specific settings.
+- [ ] 1.2 Add GCP environment credential config (`GCP_ACCESS_TOKEN`) and AWS standard credential/region env config; sanitize all credential errors.
+- [ ] 1.3 Define source record, stable record ID, per-source checkpoint, and sink outcome types (`accepted`, `retryable`, `permanent`).
+- [ ] 1.4 Define sink adapter trait for batch delivery, provider limit reporting, and provider-specific auth/error classification.
+- [x] 1.5 Validate config at startup and reject ambiguous provider selection or missing required settings.
 
-## 3. Token Source (`src/gcl/token.rs`)
+## 2. Multi-Source JSONL Ingestion
 
-- [ ] 3.1 Define `#[async_trait] trait TokenSource { async fn token(&mut self) -> Result<String, AppError>; }` with `#[mockall::automock]`
-- [ ] 3.2 Implement `HttpTokenSource`: POST `TOKEN_SOURCE_URL`, parse `{access_token, expires_in, token_type}`, cache `(token, expires_at = now + expires_in - skew)`, refresh when expired
-- [ ] 3.3 Handle malformed token responses as `AppError::AuthError`; never send bogus tokens
-- [ ] 3.4 Unit tests with Wiremock: fetch, cache reuse (1 fetch, 2 sends), proactive refresh after short TTL, malformed response error
+- [x] 2.1 Implement independent incremental readers for each configured path; emit complete newline-terminated JSON records only.
+- [x] 2.2 Preserve source path/identity, byte offsets, original JSON payload, and source timestamp metadata.
+- [x] 2.3 Implement partial-line buffering, max line size, malformed-record policy, truncation detection, and live file replacement/rotation handling.
+- [x] 2.4 Implement configurable startup backfill/tail behavior.
+- [x] 2.5 Persist per-source checkpoints atomically; advance only after sink acceptance; never persist secrets.
+- [x] 2.6 Add unit tests for multi-file interleaving, partial lines, invalid then valid lines, restart, truncation, and rotation.
 
-## 4. GCL Client (`src/gcl/client.rs`)
+## 3. Batching and Delivery Lifecycle
 
-- [ ] 4.1 Implement `GclClient::write_entries(&[Value])`: POST `{GCL_ENDPOINT}/v2/entries:write` with body `{"entries":[...]}` and Bearer token from `TokenSource`
-- [ ] 4.2 Response policy: 2xx ok; 401 refresh once + retry same batch; second 401 drop with auth error; other 4xx fail fast; 5xx existing exponential backoff (`MAX_RETRIES`)
-- [ ] 4.3 Batch accumulator: flush at `gcl_batch_max_entries` or `gcl_batch_flush_ms` timer, whichever first; split oversized input across requests
-- [ ] 4.4 Unit tests per status class (Wiremock scenarios for 401-then-200 and persistent 401)
+- [x] 3.1 Batch across sources up to configured entry count, serialized byte size, or flush interval, whichever occurs first.
+- [ ] 3.2 Preserve record-to-source checkpoint associations across split batches and partial/permanent outcomes. Split-batch checkpoints are implemented; provider partial-success responses are not.
+- [x] 3.3 Retry retryable outcomes with bounded backoff; keep unacknowledged records recoverable.
+- [x] 3.4 Implement shutdown drain/flush with a documented timeout and preserve checkpoints for pending/unaccepted records.
+- [ ] 3.5 Add fake-sink tests for acknowledgment, retry, permanent failure policy, batch limits, and shutdown.
 
-## 5. Sender Integration (`src/sender.rs`)
+## 4. Google Cloud Logging Adapter
 
-- [ ] 5.1 Branch on `config.is_gcl_mode()`: GCL path feeds batch accumulator into `GclClient`; legacy `CLOUD_LOG_API_URL` path unchanged
-- [ ] 5.2 Ensure graceful shutdown flushes pending batch before exit (bounded by existing shutdown logic)
-- [ ] 5.3 Regression: existing `tests/e2e.rs` suite still passes untouched
+- [x] 4.1 Add GCL config: project, endpoint, log name/source mapping, resource type/labels, batch limits, and optional source-label mapping.
+- [x] 4.2 Map each source record to a GCL LogEntry; preserve payload, valid `timestamp_utc`, source identity, and stable record ID where supported; use documented fallbacks.
+- [x] 4.3 Implement `POST /v2/entries:write` with `{ "entries": [...] }` and provider-appropriate request limits.
+- [x] 4.4 Implement the GCP authentication adapter for static tokens, token brokers, service-account JWT exchange, and GCE metadata tokens; refresh renewable credentials and document static-token rotation.
+- [x] 4.5 Invalidate and refresh once on 401; retry bounded 5xx/timeouts; fail fast on other 4xx.
+- [ ] 4.6 Add unit tests for mapping, timestamp preservation, host/resource configuration, token redaction, and response classification. Mapping, timestamps, and status behavior are covered; dedicated token-redaction and resource validation tests remain.
 
-## 6. Simulated-GCL E2E Suite (`tests/gcl_e2e.rs`)
+## 5. AWS Adapter Seam
 
-- [ ] 6.1 Harness helper: single Wiremock server registering `/token` (configurable `expires_in`, sequence of distinct tokens) and `/v2/entries:write` (header validation + scenario chains); spawn binary via existing app-guard pattern with GCL env vars
-- [ ] 6.2 `test_gcl_e2e_happy_path` — schema-valid single delivery, 1 token fetch, clean SIGINT shutdown
-- [ ] 6.3 `test_gcl_e2e_proactive_refresh` — short TTL elapses between writes; 2 fetches, 2 writes, zero 401s
-- [ ] 6.4 `test_gcl_e2e_401_reactive_refresh` — scenario mock 401 then accept; exactly 2 write attempts, batch delivered
-- [ ] 6.5 `test_gcl_e2e_persistent_401_bounded` — always 401; at most 1 refresh, batch dropped, process alive
-- [ ] 6.6 `test_gcl_e2e_5xx_backoff` — 500, 500, 200; 3 attempts, timing sanity
-- [ ] 6.7 `test_gcl_e2e_400_fail_fast` — 400; 1 attempt, dropped
-- [ ] 6.8 `test_gcl_e2e_batch_by_size` — 150-element array, max 100 yields requests of 100 + 50, no dupes/loss
-- [ ] 6.9 `test_gcl_e2e_batch_by_time` — trickle writes coalesced into fewer requests
-- [ ] 6.10 Add `#[ignore]` stub module `real_gcl_seam` documenting Phase 2 gating (`REAL_GCL_TESTS=1`) with TODO references
+- [x] 5.1 Document adapter requirements for AWS authentication, endpoint/payload mapping, limits, and outcomes.
+- [ ] 5.2 If AWS is included in this change, implement the selected AWS logging service adapter using standard environment credentials and SigV4; otherwise open a follow-up OpenSpec change.
+- [ ] 5.3 Add deterministic tests proving AWS credentials are not treated as bearer tokens and are never logged/persisted.
+- [ ] 5.4 Verify provider selection does not alter the JSONL reader or checkpoint model.
 
-## 7. Validation & Docs
+## 6. Simulated GCL E2E Suite
 
-- [ ] 7.1 `cargo test` full suite green (no network egress)
-- [ ] 7.2 Update `README.md` configuration table with GCL env vars + simulation quickstart
-- [ ] 7.3 Open follow-up change folder `gcl-real-e2e` placeholder (proposal only) noting IAM prerequisites — or defer with note
-- [ ] 7.4 Mark specs satisfied; request archive readiness review
+- [x] 6.1 Build a per-test Wiremock harness for `/token` and `/v2/entries:write`; use fake short-lived tokens with skew strictly less than TTL.
+- [x] 6.2 Spawn the binary with two JSONL sources and test interleaved appends and source attribution.
+- [x] 6.3 Test GCL schema, original payload, source timestamp, resource config, token caching, proactive refresh, 401 refresh-once, 400 fail-fast, and 5xx retry.
+- [x] 6.4 Test count/byte/time batching, partial final line, malformed record followed by valid record, and shutdown flush.
+- [ ] 6.5 Test restart/checkpoint recovery, replacement/rotation, truncation, and at-least-once replay window with a fake sink. Process-level replacement is covered; crash recovery for unlinked generations remains open.
+- [x] 6.6 Assert normal tests make no external requests and do not require provider credentials.
+
+## 7. Documentation and Live Validation Gate
+
+- [x] 7.1 Update README with general-purpose purpose, multi-source JSONL behavior, checkpoint guarantees, provider selection, and GCP/AWS env variables.
+- [x] 7.2 Document credential rotation, secret redaction, GCP token expiry, AWS SigV4, and that AWS is a follow-up if not implemented here.
+- [ ] 7.3 Document an explicit opt-in real-provider smoke test and its required permissions; keep it out of default tests.
+- [x] 7.4 Run offline test suite and OpenSpec validation; record results without claiming live cloud delivery. `cargo test -- --test-threads=1` passed; `openspec validate gcl-e2e-log-push-simulation --type change --strict --no-interactive` passed.
+- [ ] 7.5 Before production use, separately authorize and perform a harmless live smoke test for the chosen provider and verify received entries.

@@ -1,53 +1,53 @@
 ## Purpose
 
-Defines how validated JSON log content is transformed into Google Cloud Logging `LogEntry` objects and shipped via the `entries:write` REST API in GCL mode.
+Defines how source-neutral JSONL records are mapped to Google Cloud Logging `LogEntry` objects and sent through `entries:write`. JSONL ingestion itself is specified by `jsonl-ingestion`.
 
 ## ADDED Requirements
 
 ### Requirement: GCL entries:write Request Contract
 
-When `GCL_PROJECT_ID` is configured, the application SHALL send log data to `{GCL_ENDPOINT}/v2/entries:write` as a JSON body of the form `{"entries": [LogEntry, ...]}` using HTTP POST with `Content-Type: application/json`.
+When `SINK_PROVIDER=gcp`, the GCL adapter SHALL send `POST {GCL_ENDPOINT}/v2/entries:write` with `Content-Type: application/json` and a body of the form `{"entries":[...]}`.
 
-#### Scenario: Single object file maps to one entry batch
-- **WHEN** the watched file contains a valid top-level JSON object and GCL mode is active
-- **THEN** exactly one POST is sent to `/v2/entries:write` whose body contains an `entries` array of length 1
+#### Scenario: One source record maps to one GCL entry
+- **WHEN** the GCL adapter receives one valid source record
+- **THEN** it emits one entry in an `entries` array, subject to configured batching
 
-#### Scenario: Array file maps to multiple entries
-- **WHEN** the watched file contains a valid top-level JSON array of N objects
-- **THEN** one POST body contains an `entries` array of length N (subject to batch size limits)
+### Requirement: Lossless Record Mapping and Provenance
 
-### Requirement: LogEntry Field Mapping
+Each GCL entry SHALL preserve the original JSON record under `jsonPayload`, include a configured `logName`, monitored resource, and stable source identity, and preserve a valid source timestamp when available. For Titan-Trader-style records, `timestamp_utc` is the source timestamp. If absent or invalid, use a documented UTC ingestion-time fallback. Map a recognized severity when available; otherwise use `INFO`.
 
-Each LogEntry SHALL include: `logName` = `projects/{GCL_PROJECT_ID}/logs/{GCL_LOG_NAME}`, `resource` with `type` and `labels.project_id`, RFC 3339 UTC `timestamp`, `severity` (default `INFO`), and the original JSON object preserved verbatim under `jsonPayload`.
+#### Scenario: Source timestamp preserved
+- **WHEN** a record contains a valid `timestamp_utc`
+- **THEN** the GCL entry timestamp represents that same instant and `jsonPayload` equals the original record
 
-#### Scenario: Payload is lossless
-- **WHEN** a log object `{"level":"warn","msg":"disk full"}` is forwarded
-- **THEN** the corresponding entry's `jsonPayload` equals the original object exactly
+#### Scenario: Source streams remain distinguishable
+- **WHEN** records from two configured JSONL files are sent
+- **THEN** each entry carries configured source identity in a supported label or payload metadata without altering the original payload
 
-#### Scenario: Required fields present
-- **WHEN** any entry is sent
-- **THEN** `logName`, `resource.type`, `resource.labels.project_id`, `timestamp`, and `jsonPayload` are all non-empty and `timestamp` parses as RFC 3339
+#### Scenario: Host resource configured safely
+- **WHEN** the adapter creates a monitored resource
+- **THEN** it uses explicit configuration or a supported host detector and does not assume `gce_instance` on an arbitrary host
 
-### Requirement: Batching
+### Requirement: Batching Within Provider Limits
 
-The application SHALL accumulate entries and flush them in a single request when either `GCL_BATCH_MAX_ENTRIES` (default 100) or `GCL_BATCH_FLUSH_MS` (default 1000) is reached, whichever occurs first.
+The provider-neutral batcher SHALL flush according to configured maximum entry count, serialized byte size, or elapsed time, whichever limit is reached first. The GCL adapter SHALL split requests as needed to remain within configured GCL limits.
+
+#### Scenario: Size split correct
+- **WHEN** a batch exceeds the configured entry or byte limit
+- **THEN** it is split into requests within both limits, with no record omitted or duplicated by the split operation
 
 #### Scenario: Time-based flush
-- **WHEN** fewer than max entries arrive but the flush interval elapses
-- **THEN** the accumulated entries are sent in one request within the interval plus tolerance
+- **WHEN** pending records remain below size limits until the flush interval elapses
+- **THEN** the batch is sent within the interval plus documented tolerance
 
-#### Scenario: Size-based flush
-- **WHEN** more than `GCL_BATCH_MAX_ENTRIES` entries are pending
-- **THEN** they are split across requests each containing at most `GCL_BATCH_MAX_ENTRIES` entries
+### Requirement: Explicit Sink Outcomes
 
-### Requirement: Response Handling
-
-A 2xx response SHALL be treated as success. A 5xx response SHALL use the existing exponential backoff retry policy (`MAX_RETRIES`). A 4xx response other than 401 SHALL fail immediately without retry. A 401 response SHALL follow the token-refresh requirement in `gcl-auth-token`.
+The GCL adapter SHALL classify successful 2xx responses as accepted, non-401 4xx responses as permanent failures, 401 as refreshable once, and 5xx/timeouts as retryable. Checkpoints SHALL advance only after acceptance.
 
 #### Scenario: Server error retried
-- **WHEN** the endpoint returns 500 then 200
-- **THEN** the same batch is retried and eventually succeeds
+- **WHEN** the endpoint returns a retryable 5xx then 2xx
+- **THEN** the same stable records are retried and accepted before their source checkpoints advance
 
-#### Scenario: Bad request fails fast
-- **WHEN** the endpoint returns 400
-- **THEN** no retry is attempted and the batch is dropped with a warning
+#### Scenario: Bad request fails visibly
+- **WHEN** the endpoint returns a non-401 4xx
+- **THEN** the records are not silently checkpointed; the configured permanent-failure policy is applied and surfaced
