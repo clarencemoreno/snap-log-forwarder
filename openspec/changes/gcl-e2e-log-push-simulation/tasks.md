@@ -40,6 +40,7 @@
 - [x] 4.4 Implement the GCP authentication adapter for static tokens, token brokers, service-account JWT exchange, and GCE metadata tokens; refresh renewable credentials and document static-token rotation.
 - [x] 4.5 Invalidate and refresh once on 401; retry bounded 5xx/timeouts; fail fast on other 4xx.
 - [ ] 4.6 Add unit tests for mapping, timestamp preservation, host/resource configuration, token redaction, and response classification. Mapping, timestamps, and status behavior are covered; dedicated token-redaction and resource validation tests remain.
+- [x] 4.7 Use a bodyless GCE metadata `GET` with `Metadata-Flavor: Google`; preserve OAuth/token-broker POSTs. Regression coverage verifies method, header, bearer-token propagation, and response-body redaction. Full locked Rust suite passed on 2026-12-03.
 
 ## 5. AWS Adapter Seam
 
@@ -63,4 +64,5 @@
 - [x] 7.2 Document credential rotation, secret redaction, GCP token expiry, AWS SigV4, and that AWS is a follow-up if not implemented here.
 - [ ] 7.3 Document an explicit opt-in real-provider smoke test and its required permissions; keep it out of default tests.
 - [x] 7.4 Run offline test suite and OpenSpec validation; record results without claiming live cloud delivery. `cargo test -- --test-threads=1` passed; `openspec validate gcl-e2e-log-push-simulation --type change --strict --no-interactive` passed.
-- [ ] 7.5 Before production use, separately authorize and perform a harmless live smoke test for the chosen provider and verify received entries.
+- [x] 7.5 Perform a harmless GCE metadata-authenticated live smoke test with two synthetic JSONL sources and a separate log name; verify both entries in Cloud Logging. Readback returned both source markers; the smoke log is excluded from Titan-Core training.
+- [x] 7.6 Install the forwarder as a persistent unprivileged systemd service on `portfolio-manager-rust`, using metadata authentication, `tail` startup, persistent checkpoints, and the canonical diagnostics paths. Service is enabled and active; it waits for the Trader runtime to create the source files. The compiler VM remains without Logging write permission.

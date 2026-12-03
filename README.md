@@ -81,6 +81,10 @@ MAX_RETRIES=3
 
 GCP authentication is handled by a dedicated token adapter. It selects the first configured option in this order: `GCP_ACCESS_TOKEN` (static bearer token), `SNAP_LOG_FORWARDER_CREDENTIAL` (service-account or authorized-user credential JSON file path or raw JSON), `GOOGLE_APPLICATION_CREDENTIALS` (compatibility alias for that credential JSON), `TOKEN_SOURCE_URL` (external token broker), then the GCE metadata server. Service-account JSON is exchanged using a short-lived RS256 JWT; authorized-user JSON refreshes using its OAuth refresh token. The metadata URL defaults to `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`; `GCE_METADATA_TOKEN_URL` can override it for controlled testing. Refreshable tokens are cached until ten minutes before expiry by default, so typical one-hour tokens refresh after about 50 minutes; configure `TOKEN_TTL_SKEW_SECS` to change the margin. Static `GCP_ACCESS_TOKEN` values do not refresh and must be rotated externally. On GCE, grant the attached service account permission to write logs and configure suitable VM access scopes. The local E2E simulation uses `TOKEN_SOURCE_URL` with a fake issuer and does not require Google credentials. Never put real keys or tokens in source control or logs.
 
+The GCE metadata token request is a bodyless `GET` with the required
+`Metadata-Flavor: Google` header. OAuth token exchanges and token-broker
+requests continue to use `POST`.
+
 AWS credentials use a different signing protocol (SigV4); the AWS sink is not implemented yet. Its planned environment inputs are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, and `AWS_REGION`. It will be a provider adapter and will not use a GCP-style bearer token.
 
 ---
@@ -127,6 +131,8 @@ make run-real-gcl GCL_PROJECT_ID=your-project-id
 The signed-in user must have Cloud Logging write permission in the target project. Alternatively, set `SNAP_LOG_FORWARDER_CREDENTIAL=/secure/path/service-account.json` to use a service-account key.
 
 The command defaults to `STARTUP_POLICY=tail`: on a fresh checkpoint it skips the files' current contents and sends new complete lines as they are appended. Existing checkpoints resume at their saved offsets. Press Ctrl+C in the same terminal to request a graceful drain; successful shutdown logs `GCL JSONL forwarder shutdown complete`. `make run-real-gcl` executes the binary directly so it receives the interrupt signal. If it exits with `token provider request failed`, configure a supported credential source; on a laptop the default GCE metadata server is unavailable.
+
+For the deployed Titan-Trader Debian VM, see the [GCE systemd deployment runbook](docs/titan-trader-gce-systemd.md). It configures a persistent, unprivileged forwarder service using VM metadata credentials and the two canonical diagnostics paths.
 
 To backfill existing Titan-Trader logs, stop any currently running forwarder with Ctrl+C, then run:
 

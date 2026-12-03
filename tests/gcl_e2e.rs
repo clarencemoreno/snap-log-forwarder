@@ -222,6 +222,62 @@ async fn gcl_e2e_two_jsonl_sources_map_and_batch_with_source_timestamps() {
 }
 
 #[tokio::test]
+async fn gcl_e2e_gce_metadata_token_is_used_for_logging_write() {
+    let dir = TempDir::new().unwrap();
+    let (events, application, checkpoint) = source_files(&dir);
+    fs::write(&events, "{\"event_type\":\"metadata_auth_smoke\"}\n").unwrap();
+    fs::write(&application, "").unwrap();
+    let server = MockServer::start().await;
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/metadata/token"))
+        .and(matchers::header("Metadata-Flavor", "Google"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "gce-metadata-access-token",
+            "expires_in": 3600,
+            "token_type": "Bearer"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v2/entries:write"))
+        .and(matchers::header(
+            "authorization",
+            "Bearer gce-metadata-access-token",
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let metadata_url = format!("{}/metadata/token", server.uri());
+    let app = App::start(
+        &dir,
+        &server,
+        &[&events, &application],
+        &checkpoint,
+        &[
+            ("TOKEN_SOURCE_URL", ""),
+            ("GCE_METADATA_TOKEN_URL", metadata_url.as_str()),
+        ],
+    );
+
+    let requests = wait_for_requests(&server, 1).await;
+    let metadata = requests
+        .iter()
+        .find(|request| request.url.path() == "/metadata/token")
+        .expect("metadata request was made");
+    assert_eq!(metadata.method.to_string(), "GET");
+    assert!(metadata.body.is_empty());
+    assert!(metadata.headers.iter().any(|(name, values)| {
+        name.as_str() == "metadata-flavor"
+            && values.iter().any(|value| value == "Google")
+    }));
+    assert_eq!(api_requests(&requests).len(), 1);
+    app.stop().await;
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn gcl_e2e_partial_line_and_malformed_record_do_not_block_later_records() {
     let dir = TempDir::new().unwrap();
     let (events, application, checkpoint) = source_files(&dir);

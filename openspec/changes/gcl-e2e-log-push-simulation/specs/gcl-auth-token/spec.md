@@ -8,7 +8,7 @@ Defines GCP authentication for the GCL sink. Credentials are supplied through en
 
 GCP mode SHALL use a dedicated authentication adapter that supports `GCP_ACCESS_TOKEN`, `SNAP_LOG_FORWARDER_CREDENTIAL`, `GOOGLE_APPLICATION_CREDENTIALS` as a compatibility alias, `TOKEN_SOURCE_URL`, and the GCE metadata server. Credential selection SHALL be deterministic: `GCP_ACCESS_TOKEN`, then `SNAP_LOG_FORWARDER_CREDENTIAL`, then `GOOGLE_APPLICATION_CREDENTIALS`, then `TOKEN_SOURCE_URL`, then the metadata server (including an optional metadata URL override for controlled environments/tests). Credential values MUST NOT appear in logs, errors, checkpoints, or test output. A static environment token SHALL NOT be assumed to refresh itself; its expiry/rotation behavior MUST be documented and validated before live use.
 
-`SNAP_LOG_FORWARDER_CREDENTIAL` and its compatibility alias SHALL accept a path to service-account or authorized-user ADC JSON, or the raw JSON value. For service-account credentials, the adapter SHALL sign an RS256 JWT assertion for the Logging write scope and exchange it at the configured `token_uri` (defaulting to Google's OAuth token endpoint). For authorized-user credentials, the adapter SHALL exchange the stored refresh token, client ID, and client secret at `token_uri`. The adapter SHALL cache returned access tokens only until their skew-adjusted expiry and refresh them before expiry. On GCE, the adapter SHALL request a token from the instance metadata server with `Metadata-Flavor: Google` and SHALL use the returned `expires_in` to refresh before expiry.
+`SNAP_LOG_FORWARDER_CREDENTIAL` and its compatibility alias SHALL accept a path to service-account or authorized-user ADC JSON, or the raw JSON value. For service-account credentials, the adapter SHALL sign an RS256 JWT assertion for the Logging write scope and exchange it at the configured `token_uri` (defaulting to Google's OAuth token endpoint). For authorized-user credentials, the adapter SHALL exchange the stored refresh token, client ID, and client secret at `token_uri`. The adapter SHALL cache returned access tokens only until their skew-adjusted expiry and refresh them before expiry. On GCE, the adapter SHALL request a token from the instance metadata server using a bodyless `GET` with `Metadata-Flavor: Google` and SHALL use the returned `expires_in` to refresh before expiry.
 
 #### Scenario: Environment token attached safely
 - **WHEN** GCP mode sends a request with `GCP_ACCESS_TOKEN` configured
@@ -31,7 +31,12 @@ GCP mode SHALL use a dedicated authentication adapter that supports `GCP_ACCESS_
 #### Scenario: GCE metadata credentials
 
 - **WHEN** no higher-priority credential is configured on a GCE VM
-- **THEN** the adapter requests and refreshes bearer tokens through the metadata server using the required `Metadata-Flavor: Google` header
+- **THEN** the adapter sends a bodyless `GET` with the required `Metadata-Flavor: Google` header and refreshes the returned bearer token before expiry
+
+#### Scenario: OAuth exchanges preserve their method
+
+- **WHEN** service-account, authorized-user, or token-broker credentials are configured
+- **THEN** the adapter retains their existing `POST` method and request payload
 
 ### Requirement: Expirable Token Source
 

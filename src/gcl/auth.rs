@@ -150,10 +150,19 @@ impl TokenSource {
                 (user.token_uri.clone(), Some(body), false)
             }
         };
-        let mut request = self.client.post(url);
-        if metadata { request = request.header("Metadata-Flavor", "Google"); }
-        if let Some(form) = form { request = request.form(&form); }
-        else if !metadata && matches!(&self.provider, Provider::TokenUrl(_)) { request = request.json(&json!({})); }
+        let mut request = if metadata {
+            self.client.get(url)
+        } else {
+            self.client.post(url)
+        };
+        if metadata {
+            request = request.header("Metadata-Flavor", "Google");
+        }
+        if let Some(form) = form {
+            request = request.form(&form);
+        } else if !metadata && matches!(&self.provider, Provider::TokenUrl(_)) {
+            request = request.json(&json!({}));
+        }
         let response = request.send().await.map_err(|_| "token provider request failed".to_owned())?;
         if !response.status().is_success() {
             return Err(format!("token provider returned {}", response.status()));
@@ -175,4 +184,60 @@ impl TokenSource {
 
 fn nonempty_env(key: &str) -> Option<String> {
     env::var(key).ok().filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+
+    fn metadata_source(server: &MockServer) -> TokenSource {
+        TokenSource {
+            client: reqwest::Client::new(),
+            provider: Provider::Metadata(format!("{}/metadata/token", server.uri())),
+            skew: Duration::from_secs(1),
+            cached: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn gce_metadata_token_request_is_bodyless_get_with_required_header() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/metadata/token"))
+            .and(matchers::header("Metadata-Flavor", "Google"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "test-metadata-token",
+                "expires_in": 3600,
+                "token_type": "Bearer"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut source = metadata_source(&server);
+        assert_eq!(source.get(false).await.unwrap(), "test-metadata-token");
+        server.verify().await;
+        let request = server.received_requests().await.unwrap().remove(0);
+        assert!(request.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn gce_metadata_error_does_not_expose_response_body() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/metadata/token"))
+            .and(matchers::header("Metadata-Flavor", "Google"))
+            .respond_with(ResponseTemplate::new(411).set_body_string("metadata-secret-sentinel"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut source = metadata_source(&server);
+        let error = source.get(false).await.unwrap_err();
+        assert!(error.contains("411"));
+        assert!(!error.contains("metadata-secret-sentinel"));
+        server.verify().await;
+    }
 }
