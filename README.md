@@ -132,6 +132,8 @@ The signed-in user must have Cloud Logging write permission in the target projec
 
 The command defaults to `STARTUP_POLICY=tail`: on a fresh checkpoint it skips the files' current contents and sends new complete lines as they are appended. Existing checkpoints resume at their saved offsets. Press Ctrl+C in the same terminal to request a graceful drain; successful shutdown logs `GCL JSONL forwarder shutdown complete`. `make run-real-gcl` executes the binary directly so it receives the interrupt signal. If it exits with `token provider request failed`, configure a supported credential source; on a laptop the default GCE metadata server is unavailable.
 
+For the deployed Titan-Trader Debian VM, see the [GCE systemd deployment runbook](docs/titan-trader-gce-systemd.md). It configures a persistent, unprivileged forwarder service using VM metadata credentials and the two canonical diagnostics paths.
+
 To backfill existing Titan-Trader logs, stop any currently running forwarder with Ctrl+C, then run:
 
 ```bash
