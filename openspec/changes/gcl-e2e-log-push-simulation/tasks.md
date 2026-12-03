@@ -40,6 +40,7 @@
 - [x] 4.4 Implement the GCP authentication adapter for static tokens, token brokers, service-account JWT exchange, and GCE metadata tokens; refresh renewable credentials and document static-token rotation.
 - [x] 4.5 Invalidate and refresh once on 401; retry bounded 5xx/timeouts; fail fast on other 4xx.
 - [ ] 4.6 Add unit tests for mapping, timestamp preservation, host/resource configuration, token redaction, and response classification. Mapping, timestamps, and status behavior are covered; dedicated token-redaction and resource validation tests remain.
+- [x] 4.7 Use a bodyless GCE metadata `GET` with `Metadata-Flavor: Google`; preserve OAuth/token-broker POSTs. Regression coverage verifies method, header, bearer-token propagation, and response-body redaction. Full locked Rust suite passed on 2026-12-03.
 
 ## 5. AWS Adapter Seam
 
