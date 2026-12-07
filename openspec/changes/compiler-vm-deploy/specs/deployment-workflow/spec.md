@@ -12,6 +12,14 @@ Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, 
 - **WHEN** the requested SHA is not an ancestor of `origin/main`
 - **THEN** `deploy.sh` refuses to build or deploy and reports why
 
+#### Scenario: Concurrent deploys do not cross artifacts
+- **WHEN** two deploys run overlapping in time
+- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock on the runtime VM, so artifacts and audit entries never cross SHAs
+
+#### Scenario: Transfer failure is recorded
+- **WHEN** a transfer or lock-acquisition step fails
+- **THEN** `deploy.log` records the failure with the failing stage, SHA, and checksum
+
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 
 The runtime VM SHALL verify the binary checksum before installation, install via an atomic swap that retains a `.prev` copy, and SHALL roll back to `.prev` automatically when the post-start health check fails.
@@ -24,6 +32,22 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 - **WHEN** the transferred binary's checksum does not match
 - **THEN** installation aborts before stopping the running service
 
+#### Scenario: Failed first install is not left serving
+- **WHEN** a first deploy (no `.prev` exists) fails its health check
+- **THEN** installation stops the service, quarantines the failed binary only after confirmed `inactive`, and reports that no rollback target existed; a failed stop demands operator action
+
+#### Scenario: Rollback failure is loud
+- **WHEN** restoring `.prev` or restarting the service after rollback fails
+- **THEN** installation exits non-zero with an explicit "operator action required" message instead of reporting success
+
+#### Scenario: Rollback stops the failed process before restoring
+- **WHEN** a swapped-in binary fails its health check and rollback restores the previous binary
+- **THEN** the failed new process is stopped and confirmed `inactive` before the restore, and the service is restarted only if it was running before the deploy
+
+#### Scenario: Swap preparation failures are audited
+- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary to `.prev` fails
+- **THEN** the failure is routed through rollback and recorded in `deploy.log` with its rollback status, rather than aborting silently
+
 ### Requirement: Drain Signal Compatibility
 
 The runtime service SHALL be configured so that stopping it triggers the application's graceful drain. While the application handles only SIGINT, the service unit SHALL use `KillSignal=SIGINT` so `systemctl stop` drains instead of killing without flush.
@@ -32,10 +56,26 @@ The runtime service SHALL be configured so that stopping it triggers the applica
 - **WHEN** the service is stopped during a deploy
 - **THEN** the application receives SIGINT, flushes pending records within the drain timeout, and checkpoints before exit
 
+#### Scenario: Unit signal mismatch aborts deploy
+- **WHEN** the service unit's effective `KillSignal` (numeric or name form: `2`, `SIGINT`, `INT`) is not SIGINT, or cannot be queried
+- **THEN** `install.sh` refuses to stop the service and aborts before any swap
+
+#### Scenario: Drain wait is bounded and enforced
+- **WHEN** the service is stopped for a swap
+- **THEN** installation issues a non-blocking stop and polls `ActiveState` up to the drain timeout, permitting the swap only at exact `inactive`; `deactivating` is treated as pending and a query error or timeout aborts without swapping
+
+#### Scenario: The swap gate is always an ActiveState query
+- **WHEN** the unit is already `deactivating` out-of-band (an `is-active` check would report false)
+- **THEN** installation still queries `ActiveState`, stops the unit, and waits for exact `inactive` before swapping
+
+#### Scenario: Rollback restarts only what the deploy stopped
+- **WHEN** the unit arrives in a non-inactive state that is not `active` (e.g. an operator's stop already in progress, or `failed`)
+- **THEN** installation waits for `inactive` before swapping but never restarts the unit on rollback; only a unit that was `active` when the deploy began is considered ours to restart
+
 ### Requirement: Deploy Audit Log
 
 Each deployment SHALL append SHA, timestamp, operator, checksums, health-check result, and rollback status to `deploy.log` on the compiler VM.
 
 #### Scenario: Audit trail for a deploy
 - **WHEN** a deploy completes or fails
-- **THEN** `deploy.log` contains one entry recording the full outcome, sufficient to reconstruct what shipped when
+- **THEN** `deploy.log` contains one entry recording the full outcome, including the rollback status parsed from the installer's single `INSTALL_RESULT rollback=<restored|failed|first_install_stopped|none>` marker (`rollback=unknown` when no trustworthy result is available), sufficient to reconstruct what shipped when

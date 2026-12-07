@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# install.sh — checksum-verified install with atomic swap and rollback.
+# Runs ON the runtime VM (uploaded by deploy.sh into a per-run staging dir).
+#
+# Usage: install.sh <sha>
+#
+# Environment (defaults):
+#   INSTALL_DIR          (default: /opt/snap)
+#   BINARY_NAME          (default: snap-log-forwarder)
+#   SERVICE_NAME         (default: snap-log-forwarder)
+#   DRAIN_TIMEOUT_SECS   max seconds to wait for graceful drain on stop (default: 30)
+#   HEALTH_CHECK_SECS    max seconds to wait for health after start     (default: 15)
+#   HEALTH_CHECK_CMD     shell command; exit 0 = healthy
+#                        (default: systemctl is-active --quiet <service>)
+#   STAGING_DIR          per-run staging dir (default: $INSTALL_DIR/staging)
+#
+# The service unit MUST send SIGINT on stop: the application handles only
+# SIGINT (tokio::signal::ctrl_c). `systemctl show -p KillSignal` reports the
+# signal numerically (SIGINT is 2) on most systemd versions, so 2, SIGINT,
+# and INT are all accepted; anything else aborts before we touch the service.
+#
+# Emits exactly one machine-parsable result line for the caller:
+#   INSTALL_RESULT rollback=restored|failed|first_install_stopped|none
+set -euo pipefail
+
+[ $# -ge 1 ] || { echo "install: usage: install.sh <sha>" >&2; exit 2; }
+SHA="$1"
+INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
+BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
+SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
+DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS:-30}"
+HEALTH_CHECK_SECS="${HEALTH_CHECK_SECS:-15}"
+HEALTH_CHECK_CMD="${HEALTH_CHECK_CMD:-systemctl is-active --quiet $SERVICE_NAME}"
+STAGING_DIR="${STAGING_DIR:-$INSTALL_DIR/staging}"
+
+LIVE="$INSTALL_DIR/$BINARY_NAME"
+PREV="$INSTALL_DIR/$BINARY_NAME.prev"
+
+fail() { echo "INSTALL_RESULT rollback=none"; echo "install: $*" >&2; exit 1; }
+result() { echo "INSTALL_RESULT rollback=$1"; }
+
+# ---- state this run has established (rollback must never trust stale files) ----
+WAS_RUNNING=0   # service was active before we started
+HAD_LIVE=0      # a live binary existed before this run's swap
+SWAPPED=0       # this run moved the live binary aside
+
+rollback_result=none
+
+# ---- 0. validate the unit's effective stop signal BEFORE touching anything ----
+EFFECTIVE_SIGNAL="$(systemctl show -p KillSignal --value "$SERVICE_NAME" 2>/dev/null)" \
+  || fail "could not query KillSignal for $SERVICE_NAME via systemctl show"
+case "$EFFECTIVE_SIGNAL" in
+  2|SIGINT|INT) : ;;
+  *) fail "service $SERVICE_NAME KillSignal is '${EFFECTIVE_SIGNAL:-unknown}', expected SIGINT (2/SIGINT/INT); fix the unit before deploying" ;;
+esac
+
+# ---- bounded stop helpers: poll for the exact ActiveState ----
+# `is-active` reports false while a unit is still `deactivating`; swapping then
+# would cut the drain short. Only ActiveState=inactive permits a swap.
+stop_and_wait() {
+  systemctl stop --no-block "$SERVICE_NAME" || return 1
+  local waited=0 state
+  while [ "$waited" -lt "$DRAIN_TIMEOUT_SECS" ]; do
+    state="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" || return 1
+    [ "$state" = "inactive" ] && return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+wait_active() {
+  local waited=0 state
+  while [ "$waited" -lt "$HEALTH_CHECK_SECS" ]; do
+    state="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" || return 1
+    [ "$state" = "active" ] && return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+# ---- rollback: restore prior state, verify it, and report exactly once ----
+rollback() {
+  if [ "$HAD_LIVE" = 0 ]; then
+    # First install: the bad binary is now at $LIVE. Quarantine it only after
+    # the service is confirmed inactive; a stop failure demands operator action.
+    if ! stop_and_wait; then
+      rollback_result=failed
+      echo "install: ROLLBACK FAILED: could not confirm service inactive; operator action required" >&2
+      return 1
+    fi
+    if mv "$LIVE" "$LIVE.failed"; then
+      rollback_result=first_install_stopped
+      echo "install: no previous binary; failed first install stopped and quarantined to $LIVE.failed" >&2
+      return 0
+    fi
+    rollback_result=failed
+    echo "install: ROLLBACK FAILED: could not quarantine $LIVE; operator action required" >&2
+    return 1
+  fi
+
+  if [ "$SWAPPED" = 1 ]; then
+    # This run replaced the live binary; restore the backup it created.
+    if [ ! -f "$PREV" ]; then
+      rollback_result=failed
+      echo "install: ROLLBACK FAILED: expected $PREV but it is missing; operator action required" >&2
+      return 1
+    fi
+    # The failed new binary may be running (step 4 starts it regardless of the
+    # pre-deploy state). Always stop and confirm the new process is inactive
+    # before restoring the backup.
+    if ! stop_and_wait; then
+      rollback_result=failed
+      echo "install: ROLLBACK FAILED: could not confirm failed process inactive; operator action required" >&2
+      return 1
+    fi
+    if cp "$PREV" "$LIVE.rollback" && mv -f "$LIVE.rollback" "$LIVE" && [ -x "$LIVE" ]; then
+      if [ "$WAS_RUNNING" = 1 ]; then
+        if ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
+          rollback_result=failed
+          echo "install: ROLLBACK FAILED: service not active after restore; operator action required" >&2
+          return 1
+        fi
+      fi
+      rollback_result=restored
+      echo "install: rollback complete; previous binary restored$( [ "$WAS_RUNNING" = 1 ] && echo ' and service verified active')" >&2
+      return 0
+    fi
+    rollback_result=failed
+    echo "install: ROLLBACK FAILED: could not restore $PREV to $LIVE; operator action required" >&2
+    return 1
+  fi
+
+  # Swap never happened: the live binary is untouched. If we stopped it, put
+  # it back into service.
+  if [ "$WAS_RUNNING" = 1 ]; then
+    if ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
+      rollback_result=failed
+      echo "install: ROLLBACK FAILED: could not restart untouched service; operator action required" >&2
+      return 1
+    fi
+  fi
+  rollback_result=restored
+  return 0
+}
+
+abort() { # abort <message>: roll back (best effort) then exit non-zero
+  local msg="$1" rb=0
+  rollback || rb=1
+  result "$rollback_result"
+  echo "install: $msg" >&2
+  [ "$rb" = 0 ] || echo "install: FAILED with rollback errors; operator action required" >&2
+  exit 1
+}
+
+# ---- 1. verify checksum BEFORE touching the running service ----
+NEW="$STAGING_DIR/$BINARY_NAME.new"
+[ -f "$NEW" ] || fail "staged binary not found: $NEW"
+[ -f "$NEW.sha256" ] || fail "checksum file not found: $NEW.sha256"
+( cd "$STAGING_DIR" && \
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -c --status "$BINARY_NAME.new.sha256"; \
+  else shasum -a 256 -c --status "$BINARY_NAME.new.sha256"; fi ) \
+  || fail "checksum mismatch for $BINARY_NAME.new; running service untouched"
+
+# ---- 2. bounded graceful stop; only exact `inactive` permits the swap ----
+# The swap gate is ALWAYS an ActiveState query — never `is-active`, which
+# reports false for a unit that is still `deactivating`. Readiness and run
+# intent are tracked separately: only a unit that was ACTIVE when we arrived
+# is restarted on rollback. A deactivating unit is an operator's stop in
+# progress and a failed unit is not running — we wait for `inactive` before
+# swapping, but neither is ours to restart.
+[ -f "$LIVE" ] && HAD_LIVE=1
+INITIAL_STATE="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" \
+  || fail "could not query ActiveState for $SERVICE_NAME via systemctl show"
+case "$INITIAL_STATE" in
+  active) WAS_RUNNING=1 ;;
+  *) WAS_RUNNING=0 ;;
+esac
+if [ "$INITIAL_STATE" != "inactive" ]; then
+  stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
+fi
+
+# ---- 3. atomic swap: stage into INSTALL_DIR (same filesystem), then mv ----
+cp "$NEW" "$LIVE.tmp" || abort "could not stage $LIVE.tmp"
+chmod 0755 "$LIVE.tmp" || abort "could not chmod $LIVE.tmp"
+if [ -f "$LIVE" ]; then mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
+mv "$LIVE.tmp" "$LIVE" || abort "atomic swap failed"
+
+# ---- 4. start and health check ----
+systemctl start "$SERVICE_NAME" || abort "systemctl start failed"
+HEALTHY=0
+for _ in $(seq 1 "$HEALTH_CHECK_SECS"); do
+  if eval "$HEALTH_CHECK_CMD"; then HEALTHY=1; break; fi
+  sleep 1
+done
+[ "$HEALTHY" = 1 ] || abort "health check failed for sha=$SHA"
+
+result none
+echo "install: OK sha=$SHA binary=$LIVE previous=$PREV"
