@@ -76,6 +76,37 @@ while [ "${1#-}" != "$1" ]; do shift; done
 [ $# -gt 0 ] && shift
 exec "$@"
 EOF
+
+  # gcloud stub: only `compute ssh` (with --command) and `compute scp`.
+  cat > "$STUB/gcloud" <<'EOF'
+#!/bin/bash
+[ "$1" = compute ] || exit 1
+sub="$2"; shift 2
+positional=()
+command_str=""
+tunnel=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tunnel-through-iap) tunnel=1; shift ;;
+    --project=*|--zone=*|--quiet) shift ;;
+    --command) command_str="$2"; shift 2 ;;
+    --command=*) command_str="${1#--command=}"; shift ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+echo "gcloud $sub instance=${positional[0]} tunnel=$tunnel" >> "$FAKE_ROOT/gcloud_calls"
+case "$sub" in
+  ssh)
+    [ -n "$command_str" ] || exit 1
+    exec bash -c "$command_str" ;;
+  scp)
+    dst="${positional[1]}"
+    cp "${positional[0]}" "${dst#*:}" ;;
+  *) exit 1 ;;
+esac
+exit 0
+EOF
+  chmod +x "$STUB/gcloud"
   cat > "$STUB/sha256sum" <<'EOF'
 #!/bin/sh
 exec shasum -a 256 "$@"
@@ -96,8 +127,9 @@ EOF
   git checkout -q main
 }
 
-run_deploy() { # run_deploy <sha> — env defaults for the fake runtime VM
-  TRADER_HOST=fake REPO_DIR="$FAKE_ROOT/work" \
+run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
+  TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
+  REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
@@ -280,6 +312,24 @@ check "exit code" 1 $RC
 check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "operator's stop respected (service stays stopped)" stopped "$(cat "$FAKE_ROOT/svc_state")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T14: gcp_iap transport deploys through the gcloud IAP tunnel =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo stopped > "$FAKE_ROOT/svc_state"
+SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
+  run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'gcloud ssh instance=fake tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "used gcloud ssh with iap tunnel" yes yes || check "used gcloud ssh with iap tunnel" yes no
+[ "$(grep -c 'gcloud scp .* tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "used gcloud scp with iap tunnel" yes yes || check "used gcloud scp with iap tunnel" yes no
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
+SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+check "gcp_iap without GCP_PROJECT exits 2" 2 $?
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

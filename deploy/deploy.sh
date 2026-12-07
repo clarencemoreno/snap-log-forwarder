@@ -4,8 +4,12 @@
 # Usage: deploy/deploy.sh <sha> [--dry-run]
 #
 # Required environment:
-#   TRADER_HOST          user@host of the runtime VM (internal VPC IP)
+#   TRADER_HOST          runtime VM: user@host (SSH transport) or GCE
+#                        instance name (GCP_IAP transport)
 # Environment (defaults):
+#   SSH_TRANSPORT        ssh (default) | gcp_iap — how to reach TRADER_HOST
+#   GCP_PROJECT          required when SSH_TRANSPORT=gcp_iap
+#   GCP_ZONE             required when SSH_TRANSPORT=gcp_iap
 #   REPO_DIR             repo to deploy from            (default: repo containing this script)
 #   SERVICE_NAME         systemd service name           (default: snap-log-forwarder)
 #   INSTALL_DIR          install dir on runtime VM      (default: /opt/snap)
@@ -23,6 +27,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(dirname "$SCRIPT_DIR")}"
 TRADER_HOST="${TRADER_HOST:-}"
+SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}"
+GCP_PROJECT="${GCP_PROJECT:-}"
+GCP_ZONE="${GCP_ZONE:-}"
 SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
 BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
@@ -39,6 +46,29 @@ sha256_file() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+# ---- remote transport ----
+# Two transports reach the runtime VM. `ssh` assumes plain OpenSSH; `gcp_iap`
+# tunnels through Identity-Aware Proxy via the gcloud CLI, which is the only
+# route when external SSH is firewalled off. TRADER_HOST is a user@host for
+# ssh and a bare GCE instance name for gcp_iap.
+remote_run() {
+  case "$SSH_TRANSPORT" in
+    ssh)     ssh "$TRADER_HOST" "$1" ;;
+    gcp_iap) gcloud compute ssh "$TRADER_HOST" --project="$GCP_PROJECT" \
+               --zone="$GCP_ZONE" --tunnel-through-iap --command "$1" ;;
+    *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
+  esac
+}
+
+remote_copy() {
+  case "$SSH_TRANSPORT" in
+    ssh)     scp -q "$1" "$TRADER_HOST:$2" ;;
+    gcp_iap) gcloud compute scp "$1" "$TRADER_HOST:$2" --project="$GCP_PROJECT" \
+               --zone="$GCP_ZONE" --tunnel-through-iap ;;
+    *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
+  esac
+}
+
 # ---- arguments ----
 [ $# -ge 1 ] || die "usage: deploy.sh <sha> [--dry-run]"
 SHA="$1"; shift
@@ -50,6 +80,14 @@ for arg in "$@"; do
   esac
 done
 [ -n "$TRADER_HOST" ] || die "TRADER_HOST is required"
+case "$SSH_TRANSPORT" in
+  ssh) ;;
+  gcp_iap)
+    [ -n "$GCP_PROJECT" ] || die "GCP_PROJECT is required when SSH_TRANSPORT=gcp_iap"
+    [ -n "$GCP_ZONE" ] || die "GCP_ZONE is required when SSH_TRANSPORT=gcp_iap"
+    command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found on this machine"
+    ;;
+esac
 
 # ---- provenance gate: refuse anything not on origin/main ----
 git -C "$REPO_DIR" fetch -q origin
@@ -86,14 +124,14 @@ REMOTE_STAGING="$INSTALL_DIR/staging/$RUN_ID"
 
 fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
 
-ssh "$TRADER_HOST" "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
-scp -q "$BIN" "$TRADER_HOST:$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
+remote_run "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
+remote_copy "$BIN" "$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
 printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
-  ssh "$TRADER_HOST" "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
-scp -q "$SCRIPT_DIR/install.sh" "$TRADER_HOST:$REMOTE_STAGING/install.sh" || fail_stage transfer
+  remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
+remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage transfer
 
 # Installs are serialized with a remote lock so two deploys never swap at once.
-REMOTE_OUT="$(ssh "$TRADER_HOST" \
+REMOTE_OUT="$(remote_run \
   "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
    SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
    HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \

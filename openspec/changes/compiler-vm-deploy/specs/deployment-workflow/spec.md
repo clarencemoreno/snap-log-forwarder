@@ -20,6 +20,14 @@ Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, 
 - **WHEN** a transfer or lock-acquisition step fails
 - **THEN** `deploy.log` records the failure with the failing stage, SHA, and checksum
 
+#### Scenario: IAP-tunneled runtime VM is a first-class target
+- **WHEN** `SSH_TRANSPORT=gcp_iap` is set, `TRADER_HOST` is a GCE instance name, and `GCP_PROJECT`/`GCP_ZONE` are provided
+- **THEN** all transfers and remote commands go through `gcloud compute ssh`/`scp` with `--tunnel-through-iap`, never plain OpenSSH
+
+#### Scenario: IAP transport without project or zone refuses to run
+- **WHEN** `SSH_TRANSPORT=gcp_iap` is set but `GCP_PROJECT` or `GCP_ZONE` is missing
+- **THEN** the deploy exits with a usage error before building or transferring anything
+
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 
 The runtime VM SHALL verify the binary checksum before installation, install via an atomic swap that retains a `.prev` copy, and SHALL roll back to `.prev` automatically when the post-start health check fails.
