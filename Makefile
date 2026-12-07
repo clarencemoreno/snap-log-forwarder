@@ -11,9 +11,13 @@ test-deploy:
 	bash deploy/tests/run_tests.sh
 
 # Lint the deploy scripts (syntax + shellcheck when available).
+# `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	bash -n deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh
-	shellcheck -S warning -x deploy/deploy.sh deploy/install.sh
+	@for f in deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh; do \
+		bash -n "$$f" || exit 1; \
+		shellcheck -S warning -x "$$f" || exit 1; \
+	done
+	@echo "deploy-lint: OK"
 
 build-release:
 	cargo build --release --bin snap-log-forwarder

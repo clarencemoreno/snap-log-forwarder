@@ -165,14 +165,19 @@ NEW="$STAGING_DIR/$BINARY_NAME.new"
 
 # ---- 2. bounded graceful stop; only exact `inactive` permits the swap ----
 # The swap gate is ALWAYS an ActiveState query — never `is-active`, which
-# reports false for a unit that is already `deactivating` out-of-band.
-# Anything other than exact `inactive` means a process exists (active, mid
-# drain, or failed) and must be stopped and confirmed inactive first.
+# reports false for a unit that is still `deactivating`. Readiness and run
+# intent are tracked separately: only a unit that was ACTIVE when we arrived
+# is restarted on rollback. A deactivating unit is an operator's stop in
+# progress and a failed unit is not running — we wait for `inactive` before
+# swapping, but neither is ours to restart.
 [ -f "$LIVE" ] && HAD_LIVE=1
 INITIAL_STATE="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" \
   || fail "could not query ActiveState for $SERVICE_NAME via systemctl show"
+case "$INITIAL_STATE" in
+  active) WAS_RUNNING=1 ;;
+  *) WAS_RUNNING=0 ;;
+esac
 if [ "$INITIAL_STATE" != "inactive" ]; then
-  WAS_RUNNING=1
   stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
 fi
 

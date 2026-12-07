@@ -68,6 +68,10 @@ The runtime service SHALL be configured so that stopping it triggers the applica
 - **WHEN** the unit is already `deactivating` out-of-band (an `is-active` check would report false)
 - **THEN** installation still queries `ActiveState`, stops the unit, and waits for exact `inactive` before swapping
 
+#### Scenario: Rollback restarts only what the deploy stopped
+- **WHEN** the unit arrives in a non-inactive state that is not `active` (e.g. an operator's stop already in progress, or `failed`)
+- **THEN** installation waits for `inactive` before swapping but never restarts the unit on rollback; only a unit that was `active` when the deploy began is considered ours to restart
+
 ### Requirement: Deploy Audit Log
 
 Each deployment SHALL append SHA, timestamp, operator, checksums, health-check result, and rollback status to `deploy.log` on the compiler VM.

@@ -66,7 +66,7 @@ case "$1" in
     echo stopped > "$STATE" ;;
   start)
     if [ -f "$FAKE_ROOT/health_fail" ]; then echo stopped > "$STATE"; else echo running > "$STATE"; fi ;;
-  restart) echo running > "$STATE" ;;
+  restart) echo x >> "$FAKE_ROOT/restart_count"; echo running > "$STATE" ;;
 esac
 exit 0
 EOF
@@ -85,7 +85,7 @@ EOF
 
   git init -q --bare "$FAKE_ROOT/origin.git"
   git clone -q "$FAKE_ROOT/origin.git" "$FAKE_ROOT/work" 2>/dev/null
-  cd "$FAKE_ROOT/work"
+  cd "$FAKE_ROOT/work" || exit 1
   git config user.email t@t; git config user.name t
   echo init > f; git add f; git commit -qm init; git branch -M main -q
   git push -q origin main
@@ -161,7 +161,7 @@ touch "$FAKE_ROOT/health_fail"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "service stopped, not serving broken binary" stopped "$(cat "$FAKE_ROOT/svc_state")"
-check "bad binary quarantined to .failed" yes $([ -f "$FAKE_ROOT/opt/snap/snap-log-forwarder.failed" ] && echo yes || echo no)
+check "bad binary quarantined to .failed" yes "$([ -f "$FAKE_ROOT/opt/snap/snap-log-forwarder.failed" ] && echo yes || echo no)"
 case "$OUT" in *"no previous binary"*) check "explains no rollback target" yes yes ;; *) check "explains no rollback target" yes no ;; esac
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=first_install_stopped"*) check "audit records first_install_stopped" yes yes ;; *) check "audit records first_install_stopped" yes no ;; esac
 
@@ -210,7 +210,7 @@ OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 unset DRAIN_TIMEOUT_SECS_OVERRIDE
 check "exit code" 0 $RC
 check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
-check "waited through deactivating polls" yes $([ "$(cat "$FAKE_ROOT/delay_count")" -ge 3 ] && echo yes || echo no)
+check "waited through deactivating polls" yes "$([ "$(cat "$FAKE_ROOT/delay_count")" -ge 3 ] && echo yes || echo no)"
 
 echo "== T9: stuck deactivation aborts with live binary untouched =="
 setup
@@ -222,7 +222,11 @@ OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 case "$OUT" in *"did not reach inactive"*) check "explains drain timeout" yes yes ;; *) check "explains drain timeout" yes no ;; esac
-case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=failed"*) check "audit records rollback=failed" yes yes ;; *) check "audit records rollback=failed" yes no ;; esac
+# Under intent semantics a unit arriving in `deactivating` is not ours to
+# restart: no swap happened, so rollback restores the audit as `restored`
+# with zero restart attempts.
+check "no restart attempted for unit we did not stop" 0 "$(cat "$FAKE_ROOT/restart_count" 2>/dev/null || echo 0)"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
 
 echo "== T10: refused cleanup stop demands operator action =="
 setup
@@ -246,7 +250,7 @@ OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 unset DRAIN_TIMEOUT_SECS_OVERRIDE
 check "exit code" 0 $RC
 check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
-check "waited through deactivating polls" yes $([ "$(cat "$FAKE_ROOT/delay_count" 2>/dev/null || echo 0)" -ge 3 ] 2>/dev/null && echo yes || echo no)
+check "waited through deactivating polls" yes "$([ "$(cat "$FAKE_ROOT/delay_count" 2>/dev/null || echo 0)" -ge 3 ] 2>/dev/null && echo yes || echo no)"
 
 echo "== T12: rollback stops failed process before restoring (initially inactive) =="
 setup
@@ -260,6 +264,21 @@ unset HEALTH_CHECK_CMD
 check "exit code" 1 $RC
 check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "failed process stopped, not left running" stopped "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T13: initially-deactivating unit stays stopped after rollback =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+# Operator stop in progress (deactivating, is-active would say false) plus a
+# failing deploy: rollback must restore OLD but NOT restart the service.
+touch "$FAKE_ROOT/deactivate_delay" "$FAKE_ROOT/health_fail"
+export DRAIN_TIMEOUT_SECS_OVERRIDE=4
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset DRAIN_TIMEOUT_SECS_OVERRIDE
+check "exit code" 1 $RC
+check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "operator's stop respected (service stays stopped)" stopped "$(cat "$FAKE_ROOT/svc_state")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
 
 echo
