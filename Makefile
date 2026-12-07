@@ -1,10 +1,14 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
 
 test:
 	cargo test -- --test-threads=1
+
+# Deploy script harness (stubbed ssh/scp/systemctl; no VM access required).
+test-deploy:
+	bash deploy/tests/run_tests.sh
 
 # Unit tests only (library and binary test modules).
 test-unit:
