@@ -35,7 +35,6 @@
 - [ ] 4.5 Partial-acceptance test: a mixed-source batch with rejected records leaves those records recoverable (replayed on restart) while other sources' records continue to be delivered and checkpointed.
 - [ ] 4.6 Mixed-source retry-exhaustion test: one source's records exhaust retries (parked, that source paused) while a healthy source keeps forwarding and checkpointing; parked records replay once the sink accepts them.
 - [ ] 4.7 Regression: full suite passes with no changes to existing test expectations (`cargo test -- --test-threads=1`).
-- [ ] 4.8 Add a GitHub Actions CI workflow running `cargo test -- --test-threads=1` and `openspec validate --strict` on pull requests, so PRs carry automated evidence.
 
 ## 5. Documentation and Task Reconciliation
 
