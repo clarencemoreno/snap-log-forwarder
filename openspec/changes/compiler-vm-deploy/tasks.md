@@ -16,5 +16,5 @@
 
 ## 3. Evidence
 
-- [x] 3.0 Local harness (`deploy/tests/run_tests.sh`): stubbed ssh/scp/systemctl/cargo against a fake filesystem — 17/17 checks pass covering syntax, shellcheck (warnings), unmerged-SHA refusal, checksum-mismatch abort (service untouched), health-check-failure rollback to `.prev`, and happy-path install with `.prev` retained and `deploy.log` audit entry.
+- [x] 3.0 Local harness (`deploy/tests/run_tests.sh`): stubbed ssh/scp/systemctl/cargo against a fake filesystem — 17/17 checks pass covering syntax, shellcheck (warnings), unmerged-SHA refusal, checksum-mismatch abort (service untouched), health-check-failure rollback to `.prev`, first-install failure leaves no broken binary serving, KillSignal mismatch aborts pre-stop, per-run staging isolation, and happy-path install with `.prev` retained and `deploy.log` audit entry.
 - [ ] 3.1 Dry-run `deploy.sh` against the trader VM from a non-production SHA; record SHA, checksums, health-check result, and rollback test in this file.

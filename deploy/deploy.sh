@@ -80,19 +80,26 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # ---- transfer + verified install on the runtime VM ----
-ssh "$TRADER_HOST" "mkdir -p '$INSTALL_DIR/staging'"
-scp -q "$BIN" "$TRADER_HOST:$INSTALL_DIR/staging/$BINARY_NAME.new"
-printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
-  ssh "$TRADER_HOST" "cat > '$INSTALL_DIR/staging/$BINARY_NAME.new.sha256'"
-scp -q "$SCRIPT_DIR/install.sh" "$TRADER_HOST:$INSTALL_DIR/staging/install.sh"
+# Per-run staging directory: concurrent deploys never share or overwrite artifacts.
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+REMOTE_STAGING="$INSTALL_DIR/staging/$RUN_ID"
 
+fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami)"; exit 1; }
+
+ssh "$TRADER_HOST" "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
+scp -q "$BIN" "$TRADER_HOST:$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
+printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
+  ssh "$TRADER_HOST" "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
+scp -q "$SCRIPT_DIR/install.sh" "$TRADER_HOST:$REMOTE_STAGING/install.sh" || fail_stage transfer
+
+# Installs are serialized with a remote lock so two deploys never swap at once.
 if ssh "$TRADER_HOST" \
-    "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' \
+    "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
      SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
      HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
-     bash '$INSTALL_DIR/staging/install.sh' '$SHA'"; then
+     flock -n '$INSTALL_DIR/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'"; then
   log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami)"
 else
-  log "deploy FAILED sha=$SHA checksum=$SUM operator=$(whoami) (install.sh reported failure; rollback attempted)"
+  log "deploy FAILED stage=install sha=$SHA checksum=$SUM operator=$(whoami) (install.sh reported failure; rollback attempted)"
   exit 1
 fi

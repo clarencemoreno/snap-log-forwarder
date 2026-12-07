@@ -44,12 +44,20 @@ EOF
 #!/bin/sh
 STATE="$FAKE_ROOT/svc_state"
 case "$1" in
+  show) echo "${STUB_KILL_SIGNAL:-SIGINT}"; exit 0 ;;
   is-active) [ "$(cat "$STATE" 2>/dev/null)" = running ] && exit 0 || exit 3 ;;
   stop) echo stopped > "$STATE" ;;
-  start|restart)
+  start)
     if [ -f "$FAKE_ROOT/health_fail" ]; then echo stopped > "$STATE"; else echo running > "$STATE"; fi ;;
+  restart) echo running > "$STATE" ;;
 esac
 exit 0
+EOF
+  cat > "$STUB/flock" <<'EOF'
+#!/bin/sh
+while [ "${1#-}" != "$1" ]; do shift; done
+[ $# -gt 0 ] && shift
+exec "$@"
 EOF
   cat > "$STUB/sha256sum" <<'EOF'
 #!/bin/sh
@@ -94,7 +102,7 @@ case "$OUT" in *"refusing to deploy"*) check "refusal message" yes yes ;; *) che
 echo "== T2: checksum mismatch aborts before stopping the service =="
 setup
 mkdir -p "$FAKE_ROOT/opt/snap/staging"
-echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
 printf 'BAD' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new"
 printf '0000000000000000000000000000000000000000000000000000000000000000  snap-log-forwarder.new\n' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new.sha256"
@@ -107,18 +115,19 @@ check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder
 echo "== T3: health-check failure rolls back to previous binary =="
 setup
 mkdir -p "$FAKE_ROOT/opt/snap"
-echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
 touch "$FAKE_ROOT/health_fail"
 OUT="$(run_deploy NEWBIN2 "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
-case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED"*) check "deploy.log records failure" yes yes ;; *) check "deploy.log records failure" yes no ;; esac
+check "service running after rollback" running "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*) check "deploy.log records install failure" yes yes ;; *) check "deploy.log records install failure" yes no ;; esac
 
 echo "== T4: happy path installs, keeps .prev, logs audit entry =="
 setup
 mkdir -p "$FAKE_ROOT/opt/snap"
-echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
@@ -126,6 +135,39 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
 check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy OK sha="*) check "deploy.log audit entry" yes yes ;; *) check "deploy.log audit entry" yes no ;; esac
 check "service running" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T5: first install failure (no .prev) leaves no broken binary running =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/health_fail"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "service stopped, not serving broken binary" stopped "$(cat "$FAKE_ROOT/svc_state")"
+case "$OUT" in *"no previous binary"*) check "explains no rollback target" yes yes ;; *) check "explains no rollback target" yes no ;; esac
+
+echo "== T6: unit KillSignal mismatch aborts before stopping the service =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+export STUB_KILL_SIGNAL=SIGKILL
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset STUB_KILL_SIGNAL
+check "exit code" 1 $RC
+case "$OUT" in *"KillSignal"*) check "names the signal problem" yes yes ;; *) check "names the signal problem" yes no ;; esac
+check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T7: per-run staging isolates artifacts =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+STAGED_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "staging uses a per-run subdirectory" 1 "$STAGED_DIRS"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

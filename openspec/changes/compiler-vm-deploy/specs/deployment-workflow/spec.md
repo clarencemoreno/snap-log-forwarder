@@ -12,6 +12,14 @@ Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, 
 - **WHEN** the requested SHA is not an ancestor of `origin/main`
 - **THEN** `deploy.sh` refuses to build or deploy and reports why
 
+#### Scenario: Concurrent deploys do not cross artifacts
+- **WHEN** two deploys run overlapping in time
+- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock on the runtime VM, so artifacts and audit entries never cross SHAs
+
+#### Scenario: Transfer failure is recorded
+- **WHEN** a transfer or lock-acquisition step fails
+- **THEN** `deploy.log` records the failure with the failing stage, SHA, and checksum
+
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 
 The runtime VM SHALL verify the binary checksum before installation, install via an atomic swap that retains a `.prev` copy, and SHALL roll back to `.prev` automatically when the post-start health check fails.
@@ -24,6 +32,14 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 - **WHEN** the transferred binary's checksum does not match
 - **THEN** installation aborts before stopping the running service
 
+#### Scenario: Failed first install is not left serving
+- **WHEN** a first deploy (no `.prev` exists) fails its health check
+- **THEN** the failed install is stopped rather than left running, and the operator is told no rollback target exists
+
+#### Scenario: Rollback failure is loud
+- **WHEN** restoring `.prev` or restarting the service after rollback fails
+- **THEN** installation exits non-zero with an explicit "operator action required" message instead of reporting success
+
 ### Requirement: Drain Signal Compatibility
 
 The runtime service SHALL be configured so that stopping it triggers the application's graceful drain. While the application handles only SIGINT, the service unit SHALL use `KillSignal=SIGINT` so `systemctl stop` drains instead of killing without flush.
@@ -31,6 +47,14 @@ The runtime service SHALL be configured so that stopping it triggers the applica
 #### Scenario: Service stop drains before swap
 - **WHEN** the service is stopped during a deploy
 - **THEN** the application receives SIGINT, flushes pending records within the drain timeout, and checkpoints before exit
+
+#### Scenario: Unit signal mismatch aborts deploy
+- **WHEN** the service unit's effective `KillSignal` is not `SIGINT`
+- **THEN** `install.sh` refuses to stop the service and aborts before any swap
+
+#### Scenario: Drain wait is bounded and enforced
+- **WHEN** the service is stopped for a swap
+- **THEN** installation issues a non-blocking stop and polls for completion up to the drain timeout, aborting without swapping if the service does not become inactive in time
 
 ### Requirement: Deploy Audit Log
 
