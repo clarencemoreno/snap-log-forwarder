@@ -25,10 +25,11 @@ A **single, simplest deploy path** — one way, no alternatives kept live:
    - `scp` binary + `.sha256` to the trader VM over the internal VPC IP (no inbound internet exposure)
 3. Trader VM `install.sh` (invoked by `deploy.sh`):
    - verify `sha256sum -c`
-   - stop service with SIGTERM (allow the 30 s drain for the forwarder)
+   - stop the service via systemd, configured with `KillSignal=SIGINT` so the stop triggers the forwarder's existing graceful drain (30 s timeout) — the app currently handles only SIGINT (`tokio::signal::ctrl_c`, `src/gcl.rs`); adding SIGTERM support is a separate future code change, not part of this deploy work
    - atomic binary swap keeping a `.prev` copy for rollback
    - start, health-check, and roll back to `.prev` on failure
-4. `deploy.log` on the compiler VM records SHA, timestamp, operator, checksums, and result — the audit trail.
+4. `deploy.sh` SHALL verify the requested SHA is an ancestor of `origin/main` (`git merge-base --is-ancestor <sha> origin/main`) before building, so an unmerged commit can never be deployed.
+5. `deploy.log` on the compiler VM records SHA, timestamp, operator, checksums, and result — the audit trail.
 
 ## Decisions
 

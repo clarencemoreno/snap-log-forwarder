@@ -6,9 +6,9 @@
 
 ## 1. Deploy Scripts
 
-- [ ] 1.1 Write `deploy.sh` (runs on the compiler VM; argument = merged SHA): checkout, `cargo test -- --test-threads=1`, `cargo build --release`, `sha256sum`, `scp` binary + checksum to the trader VM over the internal VPC IP, invoke remote `install.sh`, append result to `deploy.log`.
-- [ ] 1.2 Write `install.sh` (runs on the trader VM): `sha256sum -c` verify, SIGTERM stop with drain timeout, atomic swap keeping `.prev`, start, health check, automatic rollback to `.prev` on failure.
-- [ ] 1.3 Document required environment (VM hostnames/IPs, service names, drain timeout, health-check command) in the script headers; no secrets in the repo — the trader-VM SSH key lives only on the compiler VM.
+- [ ] 1.1 Write `deploy.sh` (runs on the compiler VM; argument = merged SHA): verify the SHA is an ancestor of `origin/main` (`git merge-base --is-ancestor <sha> origin/main`) and refuse to deploy unmerged commits, then checkout, `cargo test -- --test-threads=1`, `cargo build --release`, `sha256sum`, `scp` binary + checksum to the trader VM over the internal VPC IP, invoke remote `install.sh`, append result to `deploy.log`.
+- [ ] 1.2 Write `install.sh` (runs on the trader VM): `sha256sum -c` verify, stop via `systemctl stop` with the unit configured `KillSignal=SIGINT` (the app handles only SIGINT — `tokio::signal::ctrl_c`), drain timeout, atomic swap keeping `.prev`, start, health check, automatic rollback to `.prev` on failure.
+- [ ] 1.3 Document required environment (VM hostnames/IPs, service names, drain timeout, health-check command, `KillSignal=SIGINT` unit setting) in the script headers; no secrets in the repo — the trader-VM SSH key lives only on the compiler VM.
 
 ## 2. Nightly Pre-Build (optional, deferred until 1.x proven)
 
