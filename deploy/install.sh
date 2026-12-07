@@ -107,9 +107,17 @@ rollback() {
       echo "install: ROLLBACK FAILED: expected $PREV but it is missing; operator action required" >&2
       return 1
     fi
+    # The failed new binary may be running (step 4 starts it regardless of the
+    # pre-deploy state). Always stop and confirm the new process is inactive
+    # before restoring the backup.
+    if ! stop_and_wait; then
+      rollback_result=failed
+      echo "install: ROLLBACK FAILED: could not confirm failed process inactive; operator action required" >&2
+      return 1
+    fi
     if cp "$PREV" "$LIVE.rollback" && mv -f "$LIVE.rollback" "$LIVE" && [ -x "$LIVE" ]; then
       if [ "$WAS_RUNNING" = 1 ]; then
-        if ! stop_and_wait || ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
+        if ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
           rollback_result=failed
           echo "install: ROLLBACK FAILED: service not active after restore; operator action required" >&2
           return 1
@@ -156,16 +164,22 @@ NEW="$STAGING_DIR/$BINARY_NAME.new"
   || fail "checksum mismatch for $BINARY_NAME.new; running service untouched"
 
 # ---- 2. bounded graceful stop; only exact `inactive` permits the swap ----
+# The swap gate is ALWAYS an ActiveState query — never `is-active`, which
+# reports false for a unit that is already `deactivating` out-of-band.
+# Anything other than exact `inactive` means a process exists (active, mid
+# drain, or failed) and must be stopped and confirmed inactive first.
 [ -f "$LIVE" ] && HAD_LIVE=1
-systemctl is-active --quiet "$SERVICE_NAME" && WAS_RUNNING=1
-if [ "$WAS_RUNNING" = 1 ]; then
+INITIAL_STATE="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" \
+  || fail "could not query ActiveState for $SERVICE_NAME via systemctl show"
+if [ "$INITIAL_STATE" != "inactive" ]; then
+  WAS_RUNNING=1
   stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
 fi
 
 # ---- 3. atomic swap: stage into INSTALL_DIR (same filesystem), then mv ----
 cp "$NEW" "$LIVE.tmp" || abort "could not stage $LIVE.tmp"
-chmod 0755 "$LIVE.tmp"
-if [ -f "$LIVE" ]; then mv "$LIVE" "$PREV"; SWAPPED=1; fi
+chmod 0755 "$LIVE.tmp" || abort "could not chmod $LIVE.tmp"
+if [ -f "$LIVE" ]; then mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
 mv "$LIVE.tmp" "$LIVE" || abort "atomic swap failed"
 
 # ---- 4. start and health check ----

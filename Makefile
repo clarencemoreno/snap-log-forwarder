@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
@@ -9,6 +9,26 @@ test:
 # Deploy script harness (stubbed ssh/scp/systemctl; no VM access required).
 test-deploy:
 	bash deploy/tests/run_tests.sh
+
+# Lint the deploy scripts (syntax + shellcheck when available).
+deploy-lint:
+	bash -n deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh
+	shellcheck -S warning -x deploy/deploy.sh deploy/install.sh
+
+build-release:
+	cargo build --release --bin snap-log-forwarder
+
+# Staged, manual deploy workflow. Each target is independently invokable;
+# nothing here reaches the runtime VM except the explicit deploy wrappers.
+deploy-dry-run:
+	@test -n "$(SHA)" || { echo "usage: make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
+	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
+	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)" --dry-run
+
+deploy-live:
+	@test -n "$(SHA)" || { echo "usage: make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
+	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
+	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)"
 
 # Unit tests only (library and binary test modules).
 test-unit:

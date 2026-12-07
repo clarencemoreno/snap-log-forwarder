@@ -234,6 +234,34 @@ check "exit code" 1 $RC
 case "$OUT" in *"operator action required"*) check "demands operator action" yes yes ;; *) check "demands operator action" yes no ;; esac
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=failed"*) check "audit records rollback=failed" yes yes ;; *) check "audit records rollback=failed" yes no ;; esac
 
+echo "== T11: already-deactivating unit waits for inactive before swap =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+# No svc_state: is-active would report false, but ActiveState is deactivating
+# for the first two polls (out-of-band stop already in progress).
+touch "$FAKE_ROOT/deactivate_delay"
+export DRAIN_TIMEOUT_SECS_OVERRIDE=4
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset DRAIN_TIMEOUT_SECS_OVERRIDE
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "waited through deactivating polls" yes $([ "$(cat "$FAKE_ROOT/delay_count" 2>/dev/null || echo 0)" -ge 3 ] 2>/dev/null && echo yes || echo no)
+
+echo "== T12: rollback stops failed process before restoring (initially inactive) =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+# Service starts stopped; deploy starts it, health check fails, rollback must
+# stop the failed new process and confirm inactive before restoring OLD.
+export HEALTH_CHECK_CMD=false
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset HEALTH_CHECK_CMD
+check "exit code" 1 $RC
+check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "failed process stopped, not left running" stopped "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

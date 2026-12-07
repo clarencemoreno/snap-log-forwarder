@@ -40,6 +40,14 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 - **WHEN** restoring `.prev` or restarting the service after rollback fails
 - **THEN** installation exits non-zero with an explicit "operator action required" message instead of reporting success
 
+#### Scenario: Rollback stops the failed process before restoring
+- **WHEN** a swapped-in binary fails its health check and rollback restores the previous binary
+- **THEN** the failed new process is stopped and confirmed `inactive` before the restore, and the service is restarted only if it was running before the deploy
+
+#### Scenario: Swap preparation failures are audited
+- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary to `.prev` fails
+- **THEN** the failure is routed through rollback and recorded in `deploy.log` with its rollback status, rather than aborting silently
+
 ### Requirement: Drain Signal Compatibility
 
 The runtime service SHALL be configured so that stopping it triggers the application's graceful drain. While the application handles only SIGINT, the service unit SHALL use `KillSignal=SIGINT` so `systemctl stop` drains instead of killing without flush.
@@ -55,6 +63,10 @@ The runtime service SHALL be configured so that stopping it triggers the applica
 #### Scenario: Drain wait is bounded and enforced
 - **WHEN** the service is stopped for a swap
 - **THEN** installation issues a non-blocking stop and polls `ActiveState` up to the drain timeout, permitting the swap only at exact `inactive`; `deactivating` is treated as pending and a query error or timeout aborts without swapping
+
+#### Scenario: The swap gate is always an ActiveState query
+- **WHEN** the unit is already `deactivating` out-of-band (an `is-active` check would report false)
+- **THEN** installation still queries `ActiveState`, stops the unit, and waits for exact `inactive` before swapping
 
 ### Requirement: Deploy Audit Log
 
