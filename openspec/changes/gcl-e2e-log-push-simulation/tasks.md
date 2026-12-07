@@ -9,7 +9,7 @@
 
 ## 1. Provider-Neutral Configuration and Contracts
 
-- [ ] 1.1 Add config for multiple JSONL sources, checkpoint storage, startup policy, batch entry/byte/time limits, provider selection, and provider-specific settings.
+- [x] 1.1 Add config for multiple JSONL sources, checkpoint storage, startup policy, batch entry/byte/time limits, provider selection, and provider-specific settings. GCP-path config is implemented via `gcl::Settings` (SOURCE_PATHS, CHECKPOINT_PATH, STARTUP_POLICY, batch entry/byte/time limits) plus provider-specific GCL settings; provider selection is currently a `SINK_PROVIDER` dispatch in `main.rs` rather than a provider-neutral config layer — the neutral seam is tracked under 1.4.
 - [ ] 1.2 Add GCP environment credential config (`GCP_ACCESS_TOKEN`) and AWS standard credential/region env config; sanitize all credential errors.
 - [ ] 1.3 Define source record, stable record ID, per-source checkpoint, and sink outcome types (`accepted`, `retryable`, `permanent`).
 - [ ] 1.4 Define sink adapter trait for batch delivery, provider limit reporting, and provider-specific auth/error classification.
