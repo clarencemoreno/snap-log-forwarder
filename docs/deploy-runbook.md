@@ -64,11 +64,17 @@ WantedBy=multi-user.target
 
 `deploy.sh` does not manage env/secrets; `/etc/snap/env` is the operator's.
 
-> **Path alignment:** the swap targets `$INSTALL_DIR` (default `/opt/snap`).
-> If the installed unit's `ExecStart` points elsewhere (e.g.
-> `/usr/local/bin/snap-log-forwarder`), either set `INSTALL_DIR` to that
-> directory or repoint the unit — deploying into a path the unit does not
-> execute is a silent no-op.
+> **Path alignment is enforced, not advisory:** `install.sh` reads the unit's
+> `ExecStart` path and **fails before stopping the service** if it does not
+> exactly match `$INSTALL_DIR/$BINARY_NAME` (default `/opt/snap`). If the
+> installed unit runs `/usr/local/bin/snap-log-forwarder`, either set
+> `INSTALL_DIR=/usr/local/bin` or repoint the unit.
+>
+> **Permissions:** artifacts stage under `REMOTE_STAGING_ROOT` (default
+> `/tmp/snap-deploy-staging`, user-writable). If `INSTALL_DIR` and service
+> management require root, set `REMOTE_SUDO='sudo -n'` — only file moves into
+> `INSTALL_DIR` and systemctl state changes use it; queries and staging writes
+> stay unprivileged.
 
 ---
 
@@ -123,24 +129,51 @@ Success looks like a `deploy OK sha=… rollback=none` line in `deploy.log`.
 
 ## 4. Verify after deploy
 
+Verification is split into two evidence classes. **Transport evidence** (can the
+build machine reach the VM?) and **deployment acceptance evidence** (does the
+running systemd process actually execute the binary we transferred, and do
+logs arrive?). The mocked harness and a `hostname` smoke test prove only the
+former — they never prove the latter.
+
 On the runtime VM (`gcp_iap` shown; swap in plain `ssh` for the other route):
 
 ```bash
 gcloud compute ssh <instance> --project="$GCP_PROJECT" --zone="$GCP_ZONE" --tunnel-through-iap \
   --command "systemctl status snap-log-forwarder"   # active (running)
 journalctl -u snap-log-forwarder -n 20     # delivering, no errors
-cat /opt/snap/deploy-checkpoint.json        # or CHECKPOINT_PATH: offsets advancing
-sha256sum /opt/snap/snap-log-forwarder      # matches the deployed checksum
 ```
 
+**Deployment acceptance (required at the first authorized rollout):**
+
+```bash
+# 1. The RUNNING process executes the transferred binary — compare the
+#    kernel's exe link for the live MainPID against the deployed checksum.
+MAIN_PID=$(systemctl show -p MainPID --value snap-log-forwarder)
+sha256sum /proc/$MAIN_PID/exe     # must equal the deployed sha256
+# 2. Logs actually arrive — observe a fresh record in the existing
+#    Cloud Logging stream after the deploy timestamp.
+gcloud logging read 'resource.type=<resource_type> AND timestamp>="<deploy-timestamp>"' --limit 5
+```
+
+Checkpoint offsets should also be advancing (`CHECKPOINT_PATH`), but a
+matching `/proc/<MainPID>/exe` checksum plus a fresh log record are the
+acceptance criteria.
 ## 5. Record evidence (closes task 3.1)
+
+Label evidence by class. Transport evidence (harness T14, `hostname` smoke)
+is supporting context only; task 3.1 is closed by deployment acceptance
+evidence — the `/proc/<MainPID>/exe` checksum match and the fresh Cloud
+Logging record.
 
 Append to `openspec/changes/compiler-vm-deploy/tasks.md` under 3.1:
 
 ```
 *Evidence (YYYY-MM-DD): dry-run + live deploy of <sha>; binary sha256 <sum>;
-health check <result>; deploy.log lines: <paste OK line>; rollback path not
-exercised in prod (covered by harness T3/T9/T12/T13).*
+transport evidence: harness T14 + IAP hostname smoke (routing only);
+acceptance evidence: /proc/<MainPID>/exe sha256 = <sum> (matches deployed
+binary); Cloud Logging record <insert id/timestamp> observed after deploy;
+deploy.log lines: <paste OK line>; rollback path not exercised in prod
+(covered by harness T3/T9/T12/T13).*
 ```
 
 ---

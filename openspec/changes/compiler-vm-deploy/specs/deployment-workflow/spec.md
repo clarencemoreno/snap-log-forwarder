@@ -2,7 +2,7 @@
 
 ### Requirement: Compiler-VM Deploy Path
 
-Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, using internal VPC SSH only. No component hosted by a third-party CI service SHALL hold credentials capable of reaching the runtime VMs while GitHub Actions deployment is deferred.
+Deployment to runtime VMs SHALL originate from the operator's build machine via `deploy.sh`, using one of two sanctioned routes: internal VPC SSH, or an Identity-Aware Proxy tunnel invoked by the `gcloud` CLI with the exact project, zone, and instance name and `--tunnel-through-iap` (no other IAP aliases or wildcard project resolution). No component hosted by a third-party CI service SHALL hold credentials capable of reaching the runtime VMs while GitHub Actions deployment is deferred.
 
 #### Scenario: Deploy from merged SHA
 - **WHEN** an operator runs `deploy.sh <sha>` for a SHA merged to `main`
@@ -27,6 +27,18 @@ Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, 
 #### Scenario: IAP transport without project or zone refuses to run
 - **WHEN** `SSH_TRANSPORT=gcp_iap` is set but `GCP_PROJECT` or `GCP_ZONE` is missing
 - **THEN** the deploy exits with a usage error before building or transferring anything
+
+#### Scenario: Install target must match the unit's ExecStart
+- **WHEN** the runtime VM unit's `ExecStart` path differs from the configured install target
+- **THEN** the installer fails with an explicit mismatch error **before** stopping the service or swapping any file
+
+#### Scenario: Privileged install operations are narrowly scoped
+- **WHEN** `REMOTE_SUDO` is configured for a runtime VM whose install directory and service management require root
+- **THEN** only file moves into the install directory and systemctl state changes use the sudo prefix; staging writes and status queries run unprivileged
+
+#### Scenario: Staging is user-writable
+- **WHEN** `deploy.sh` transfers artifacts to the runtime VM
+- **THEN** artifacts are staged under the configured `REMOTE_STAGING_ROOT` (default `/tmp/snap-deploy-staging`), not under the possibly root-owned `INSTALL_DIR`
 
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 

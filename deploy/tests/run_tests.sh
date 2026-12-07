@@ -47,6 +47,7 @@ case "$1" in
   show)
     case "$3" in
       KillSignal) echo "${STUB_KILL_SIGNAL:-2}"; exit 0 ;;
+      ExecStart) echo "{ path=${STUB_EXEC_START:-$INSTALL_DIR/$BINARY_NAME} ; argv[]=$INSTALL_DIR/$BINARY_NAME ; ignore_errors=no }"; exit 0 ;;
       ActiveState)
         if [ -f "$FAKE_ROOT/deactivate_stuck" ]; then echo deactivating; exit 0; fi
         if [ -f "$FAKE_ROOT/deactivate_delay" ]; then
@@ -107,6 +108,14 @@ esac
 exit 0
 EOF
   chmod +x "$STUB/gcloud"
+
+  # sudo stub: records invocations, then execs the command unchanged.
+  cat > "$STUB/sudo" <<'EOF'
+#!/bin/bash
+echo "sudo $*" >> "$FAKE_ROOT/sudo_calls"
+exec "$@"
+EOF
+  chmod +x "$STUB/sudo"
   cat > "$STUB/sha256sum" <<'EOF'
 #!/bin/sh
 exec shasum -a 256 "$@"
@@ -129,6 +138,7 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
+  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="$FAKE_ROOT/staging" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
   REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
@@ -217,8 +227,10 @@ echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/sn
 echo running > "$FAKE_ROOT/svc_state"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
-STAGED_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-check "staging uses a per-run subdirectory" 1 "$STAGED_DIRS"
+STAGED_DIRS="$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "staging uses a per-run subdirectory under the user-writable root" 1 "$STAGED_DIRS"
+LEGACY_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "no staging dirs left under root-owned INSTALL_DIR" 0 "$LEGACY_DIRS"
 
 echo "== T6b: string-form KillSignal (SIGINT) is also accepted =="
 setup
@@ -330,6 +342,35 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
 SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 check "gcp_iap without GCP_PROJECT exits 2" 2 $?
+
+echo "== T15: unit ExecStart mismatch aborts before touching the service =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+STUB_EXEC_START=/usr/local/bin/snap-log-forwarder \
+  run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
+
+echo "== T16: privileged ops route through REMOTE_SUDO =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo stopped > "$FAKE_ROOT/svc_state"
+REMOTE_SUDO=sudo run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c '^sudo systemctl start' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 1 ] \
+  && check "systemctl start went through sudo" yes yes || check "systemctl start went through sudo" yes no
+[ "$(grep -c '^sudo mv' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "binary swap mv went through sudo" yes yes || check "binary swap mv went through sudo" yes no
+[ "$(grep -c '^sudo systemctl show' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" = 0 ] \
+  && check "queries never use sudo" yes yes || check "queries never use sudo" yes no
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

@@ -10,6 +10,10 @@
 #   SSH_TRANSPORT        ssh (default) | gcp_iap — how to reach TRADER_HOST
 #   GCP_PROJECT          required when SSH_TRANSPORT=gcp_iap
 #   GCP_ZONE             required when SSH_TRANSPORT=gcp_iap
+#   REMOTE_SUDO          prefix for privileged ops on the runtime VM
+#                        (e.g. 'sudo -n'); empty = run install.sh directly
+#   REMOTE_STAGING_ROOT  user-writable staging root on the runtime VM
+#                        (default: /tmp/snap-deploy-staging)
 #   REPO_DIR             repo to deploy from            (default: repo containing this script)
 #   SERVICE_NAME         systemd service name           (default: snap-log-forwarder)
 #   INSTALL_DIR          install dir on runtime VM      (default: /opt/snap)
@@ -30,6 +34,7 @@ TRADER_HOST="${TRADER_HOST:-}"
 SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}"
 GCP_PROJECT="${GCP_PROJECT:-}"
 GCP_ZONE="${GCP_ZONE:-}"
+REMOTE_SUDO="${REMOTE_SUDO:-}"
 SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
 BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
@@ -120,7 +125,8 @@ fi
 # ---- transfer + verified install on the runtime VM ----
 # Per-run staging directory: concurrent deploys never share or overwrite artifacts.
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-REMOTE_STAGING="$INSTALL_DIR/staging/$RUN_ID"
+REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-/tmp/snap-deploy-staging}"
+REMOTE_STAGING="$REMOTE_STAGING_ROOT/$RUN_ID"
 
 fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
 
@@ -132,10 +138,10 @@ remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage 
 
 # Installs are serialized with a remote lock so two deploys never swap at once.
 REMOTE_OUT="$(remote_run \
-  "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
+  "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO' \
    SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
    HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
-   flock -n '$INSTALL_DIR/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+   flock -n '$REMOTE_STAGING_ROOT/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
 echo "$REMOTE_OUT"
 
 # Parse only the exact, allow-listed result marker; anything else is unknown.

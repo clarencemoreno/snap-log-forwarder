@@ -13,6 +13,10 @@
 #   HEALTH_CHECK_CMD     shell command; exit 0 = healthy
 #                        (default: systemctl is-active --quiet <service>)
 #   STAGING_DIR          per-run staging dir (default: $INSTALL_DIR/staging)
+#   REMOTE_SUDO          prefix applied only to privileged operations (file
+#                        moves into INSTALL_DIR and systemctl state changes),
+#                        e.g. 'sudo -n'. Empty (default) runs them directly.
+#                        Queries (ActiveState/KillSignal/ExecStart) never use it.
 #
 # The service unit MUST send SIGINT on stop: the application handles only
 # SIGINT (tokio::signal::ctrl_c). `systemctl show -p KillSignal` reports the
@@ -32,6 +36,7 @@ DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS:-30}"
 HEALTH_CHECK_SECS="${HEALTH_CHECK_SECS:-15}"
 HEALTH_CHECK_CMD="${HEALTH_CHECK_CMD:-systemctl is-active --quiet $SERVICE_NAME}"
 STAGING_DIR="${STAGING_DIR:-$INSTALL_DIR/staging}"
+REMOTE_SUDO="${REMOTE_SUDO:-}"
 
 LIVE="$INSTALL_DIR/$BINARY_NAME"
 PREV="$INSTALL_DIR/$BINARY_NAME.prev"
@@ -54,11 +59,18 @@ case "$EFFECTIVE_SIGNAL" in
   *) fail "service $SERVICE_NAME KillSignal is '${EFFECTIVE_SIGNAL:-unknown}', expected SIGINT (2/SIGINT/INT); fix the unit before deploying" ;;
 esac
 
+# The unit's ExecStart path must point exactly at this script's install
+# target. Otherwise the swap writes a file the unit never executes — a
+# silent no-op deploy. Check before anything is stopped.
+UNIT_EXEC_PATH="$(systemctl show -p ExecStart --value "$SERVICE_NAME" 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p')"
+[ -n "$UNIT_EXEC_PATH" ] || fail "could not determine ExecStart path for $SERVICE_NAME; refusing to install into a path the unit does not run"
+[ "$UNIT_EXEC_PATH" = "$LIVE" ] || fail "unit ExecStart path '$UNIT_EXEC_PATH' does not match install target '$LIVE'; repoint the unit or set INSTALL_DIR before deploying (service untouched)"
+
 # ---- bounded stop helpers: poll for the exact ActiveState ----
 # `is-active` reports false while a unit is still `deactivating`; swapping then
 # would cut the drain short. Only ActiveState=inactive permits a swap.
 stop_and_wait() {
-  systemctl stop --no-block "$SERVICE_NAME" || return 1
+  ${REMOTE_SUDO} systemctl stop --no-block "$SERVICE_NAME" || return 1
   local waited=0 state
   while [ "$waited" -lt "$DRAIN_TIMEOUT_SECS" ]; do
     state="$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null)" || return 1
@@ -90,7 +102,7 @@ rollback() {
       echo "install: ROLLBACK FAILED: could not confirm service inactive; operator action required" >&2
       return 1
     fi
-    if mv "$LIVE" "$LIVE.failed"; then
+    if ${REMOTE_SUDO} mv "$LIVE" "$LIVE.failed"; then
       rollback_result=first_install_stopped
       echo "install: no previous binary; failed first install stopped and quarantined to $LIVE.failed" >&2
       return 0
@@ -115,9 +127,9 @@ rollback() {
       echo "install: ROLLBACK FAILED: could not confirm failed process inactive; operator action required" >&2
       return 1
     fi
-    if cp "$PREV" "$LIVE.rollback" && mv -f "$LIVE.rollback" "$LIVE" && [ -x "$LIVE" ]; then
+    if ${REMOTE_SUDO} cp "$PREV" "$LIVE.rollback" && ${REMOTE_SUDO} mv -f "$LIVE.rollback" "$LIVE" && [ -x "$LIVE" ]; then
       if [ "$WAS_RUNNING" = 1 ]; then
-        if ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
+        if ! ${REMOTE_SUDO} systemctl restart "$SERVICE_NAME" || ! wait_active; then
           rollback_result=failed
           echo "install: ROLLBACK FAILED: service not active after restore; operator action required" >&2
           return 1
@@ -135,7 +147,7 @@ rollback() {
   # Swap never happened: the live binary is untouched. If we stopped it, put
   # it back into service.
   if [ "$WAS_RUNNING" = 1 ]; then
-    if ! systemctl restart "$SERVICE_NAME" || ! wait_active; then
+    if ! ${REMOTE_SUDO} systemctl restart "$SERVICE_NAME" || ! wait_active; then
       rollback_result=failed
       echo "install: ROLLBACK FAILED: could not restart untouched service; operator action required" >&2
       return 1
@@ -184,11 +196,11 @@ fi
 # ---- 3. atomic swap: stage into INSTALL_DIR (same filesystem), then mv ----
 cp "$NEW" "$LIVE.tmp" || abort "could not stage $LIVE.tmp"
 chmod 0755 "$LIVE.tmp" || abort "could not chmod $LIVE.tmp"
-if [ -f "$LIVE" ]; then mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
-mv "$LIVE.tmp" "$LIVE" || abort "atomic swap failed"
+if [ -f "$LIVE" ]; then ${REMOTE_SUDO} mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
+${REMOTE_SUDO} mv "$LIVE.tmp" "$LIVE" || abort "atomic swap failed"
 
 # ---- 4. start and health check ----
-systemctl start "$SERVICE_NAME" || abort "systemctl start failed"
+${REMOTE_SUDO} systemctl start "$SERVICE_NAME" || abort "systemctl start failed"
 HEALTHY=0
 for _ in $(seq 1 "$HEALTH_CHECK_SECS"); do
   if eval "$HEALTH_CHECK_CMD"; then HEALTHY=1; break; fi
