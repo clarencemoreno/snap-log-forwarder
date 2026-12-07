@@ -44,9 +44,26 @@ EOF
 #!/bin/sh
 STATE="$FAKE_ROOT/svc_state"
 case "$1" in
-  show) echo "${STUB_KILL_SIGNAL:-SIGINT}"; exit 0 ;;
+  show)
+    case "$3" in
+      KillSignal) echo "${STUB_KILL_SIGNAL:-2}"; exit 0 ;;
+      ActiveState)
+        if [ -f "$FAKE_ROOT/deactivate_stuck" ]; then echo deactivating; exit 0; fi
+        if [ -f "$FAKE_ROOT/deactivate_delay" ]; then
+          C="$FAKE_ROOT/delay_count"; n=$(cat "$C" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$C"
+          if [ "$n" -lt 3 ]; then echo deactivating; exit 0; fi
+        fi
+        case "$(cat "$STATE" 2>/dev/null)" in running) echo active ;; *) echo inactive ;; esac
+        exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
   is-active) [ "$(cat "$STATE" 2>/dev/null)" = running ] && exit 0 || exit 3 ;;
-  stop) echo stopped > "$STATE" ;;
+  stop)
+    if [ -f "$FAKE_ROOT/refuse_stop" ]; then
+      n=$(cat "$FAKE_ROOT/stop_count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_ROOT/stop_count"
+      [ "$n" -ge 2 ] && exit 1
+    fi
+    echo stopped > "$STATE" ;;
   start)
     if [ -f "$FAKE_ROOT/health_fail" ]; then echo stopped > "$STATE"; else echo running > "$STATE"; fi ;;
   restart) echo running > "$STATE" ;;
@@ -82,7 +99,7 @@ EOF
 run_deploy() { # run_deploy <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
-  BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS=1 HEALTH_CHECK_SECS=1 \
+  BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
   bash "$DEPLOY_DIR/deploy.sh" "$2"
 }
@@ -122,7 +139,7 @@ OUT="$(run_deploy NEWBIN2 "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "service running after rollback" running "$(cat "$FAKE_ROOT/svc_state")"
-case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*) check "deploy.log records install failure" yes yes ;; *) check "deploy.log records install failure" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*"rollback=restored"*) check "deploy.log records install failure + rollback=restored" yes yes ;; *) check "deploy.log records install failure + rollback=restored" yes no ;; esac
 
 echo "== T4: happy path installs, keeps .prev, logs audit entry =="
 setup
@@ -133,7 +150,7 @@ OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
 check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
-case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy OK sha="*) check "deploy.log audit entry" yes yes ;; *) check "deploy.log audit entry" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy OK sha="*"rollback=none"*) check "deploy.log audit entry + rollback=none" yes yes ;; *) check "deploy.log audit entry + rollback=none" yes no ;; esac
 check "service running" running "$(cat "$FAKE_ROOT/svc_state")"
 
 echo "== T5: first install failure (no .prev) leaves no broken binary running =="
@@ -144,7 +161,9 @@ touch "$FAKE_ROOT/health_fail"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "service stopped, not serving broken binary" stopped "$(cat "$FAKE_ROOT/svc_state")"
+check "bad binary quarantined to .failed" yes $([ -f "$FAKE_ROOT/opt/snap/snap-log-forwarder.failed" ] && echo yes || echo no)
 case "$OUT" in *"no previous binary"*) check "explains no rollback target" yes yes ;; *) check "explains no rollback target" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=first_install_stopped"*) check "audit records first_install_stopped" yes yes ;; *) check "audit records first_install_stopped" yes no ;; esac
 
 echo "== T6: unit KillSignal mismatch aborts before stopping the service =="
 setup
@@ -168,6 +187,52 @@ OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
 STAGED_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
 check "staging uses a per-run subdirectory" 1 "$STAGED_DIRS"
+
+echo "== T6b: string-form KillSignal (SIGINT) is also accepted =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+export STUB_KILL_SIGNAL=SIGINT
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset STUB_KILL_SIGNAL
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T8: delayed deactivation waits, then swaps =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/deactivate_delay"
+export DRAIN_TIMEOUT_SECS_OVERRIDE=4
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+unset DRAIN_TIMEOUT_SECS_OVERRIDE
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "waited through deactivating polls" yes $([ "$(cat "$FAKE_ROOT/delay_count")" -ge 3 ] && echo yes || echo no)
+
+echo "== T9: stuck deactivation aborts with live binary untouched =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/deactivate_stuck"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+case "$OUT" in *"did not reach inactive"*) check "explains drain timeout" yes yes ;; *) check "explains drain timeout" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=failed"*) check "audit records rollback=failed" yes yes ;; *) check "audit records rollback=failed" yes no ;; esac
+
+echo "== T10: refused cleanup stop demands operator action =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/health_fail" "$FAKE_ROOT/refuse_stop"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+case "$OUT" in *"operator action required"*) check "demands operator action" yes yes ;; *) check "demands operator action" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=failed"*) check "audit records rollback=failed" yes yes ;; *) check "audit records rollback=failed" yes no ;; esac
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

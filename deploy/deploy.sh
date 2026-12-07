@@ -84,7 +84,7 @@ fi
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 REMOTE_STAGING="$INSTALL_DIR/staging/$RUN_ID"
 
-fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami)"; exit 1; }
+fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
 
 ssh "$TRADER_HOST" "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
 scp -q "$BIN" "$TRADER_HOST:$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
@@ -93,13 +93,20 @@ printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
 scp -q "$SCRIPT_DIR/install.sh" "$TRADER_HOST:$REMOTE_STAGING/install.sh" || fail_stage transfer
 
 # Installs are serialized with a remote lock so two deploys never swap at once.
-if ssh "$TRADER_HOST" \
-    "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
-     SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
-     HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
-     flock -n '$INSTALL_DIR/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'"; then
-  log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami)"
+REMOTE_OUT="$(ssh "$TRADER_HOST" \
+  "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
+   SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
+   HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
+   flock -n '$INSTALL_DIR/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+echo "$REMOTE_OUT"
+
+# Parse only the exact, allow-listed result marker; anything else is unknown.
+MARKER="$(printf '%s\n' "$REMOTE_OUT" | grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' | tail -n 1 || true)"
+if [ -n "$MARKER" ]; then ROLLBACK="${MARKER#INSTALL_RESULT rollback=}"; else ROLLBACK=unknown; fi
+
+if [ "$RC" = 0 ]; then
+  log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"
 else
-  log "deploy FAILED stage=install sha=$SHA checksum=$SUM operator=$(whoami) (install.sh reported failure; rollback attempted)"
+  log "deploy FAILED stage=install sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"
   exit 1
 fi

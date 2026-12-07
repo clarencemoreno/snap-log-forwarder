@@ -34,7 +34,7 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 
 #### Scenario: Failed first install is not left serving
 - **WHEN** a first deploy (no `.prev` exists) fails its health check
-- **THEN** the failed install is stopped rather than left running, and the operator is told no rollback target exists
+- **THEN** installation stops the service, quarantines the failed binary only after confirmed `inactive`, and reports that no rollback target existed; a failed stop demands operator action
 
 #### Scenario: Rollback failure is loud
 - **WHEN** restoring `.prev` or restarting the service after rollback fails
@@ -49,12 +49,12 @@ The runtime service SHALL be configured so that stopping it triggers the applica
 - **THEN** the application receives SIGINT, flushes pending records within the drain timeout, and checkpoints before exit
 
 #### Scenario: Unit signal mismatch aborts deploy
-- **WHEN** the service unit's effective `KillSignal` is not `SIGINT`
+- **WHEN** the service unit's effective `KillSignal` (numeric or name form: `2`, `SIGINT`, `INT`) is not SIGINT, or cannot be queried
 - **THEN** `install.sh` refuses to stop the service and aborts before any swap
 
 #### Scenario: Drain wait is bounded and enforced
 - **WHEN** the service is stopped for a swap
-- **THEN** installation issues a non-blocking stop and polls for completion up to the drain timeout, aborting without swapping if the service does not become inactive in time
+- **THEN** installation issues a non-blocking stop and polls `ActiveState` up to the drain timeout, permitting the swap only at exact `inactive`; `deactivating` is treated as pending and a query error or timeout aborts without swapping
 
 ### Requirement: Deploy Audit Log
 
@@ -62,4 +62,4 @@ Each deployment SHALL append SHA, timestamp, operator, checksums, health-check r
 
 #### Scenario: Audit trail for a deploy
 - **WHEN** a deploy completes or fails
-- **THEN** `deploy.log` contains one entry recording the full outcome, sufficient to reconstruct what shipped when
+- **THEN** `deploy.log` contains one entry recording the full outcome, including the rollback status parsed from the installer's single `INSTALL_RESULT rollback=<restored|failed|first_install_stopped|none>` marker (`rollback=unknown` when no trustworthy result is available), sufficient to reconstruct what shipped when
