@@ -19,6 +19,7 @@ setup() { # fresh fake root + stub bin dir + git repo with origin
 
   cat > "$STUB/cargo" <<'EOF'
 #!/bin/sh
+printf '%s\n' "cargo $*" >> "${FAKE_ROOT:?}/cargo_calls" 2>/dev/null || true
 case "$1" in
   test) exit 0 ;;
   build) mkdir -p target/release; printf '%s' "${STUB_BIN_CONTENT:-NEWBIN}" > target/release/snap-log-forwarder ;;
@@ -73,9 +74,14 @@ exit 0
 EOF
   cat > "$STUB/flock" <<'EOF'
 #!/bin/sh
+# flock stub: `flock -n <lockfile> <cmd> ...` — non-blocking mkdir lock
+# emulation. Fails immediately (exit 1) if the lock is held, like flock -n.
 while [ "${1#-}" != "$1" ]; do shift; done
-[ $# -gt 0 ] && shift
-exec "$@"
+lockdir="$1.lockdir"; shift
+mkdir "$lockdir" 2>/dev/null || exit 1
+"$@"; rc=$?
+rmdir "$lockdir" 2>/dev/null || true
+exit $rc
 EOF
 
   # gcloud stub: only `compute ssh` (with --command) and `compute scp`.
@@ -143,7 +149,7 @@ run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake ru
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
-  bash "$DEPLOY_DIR/deploy.sh" "$2"
+  bash "$DEPLOY_DIR/deploy.sh" "$2" ${3:-}
 }
 
 echo "== syntax =="
@@ -228,9 +234,11 @@ echo running > "$FAKE_ROOT/svc_state"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
 STAGED_DIRS="$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-check "staging uses a per-run subdirectory under the user-writable root" 1 "$STAGED_DIRS"
+check "run staging dir is cleaned up after deploy" 0 "$STAGED_DIRS"
 LEGACY_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
 check "no staging dirs left under root-owned INSTALL_DIR" 0 "$LEGACY_DIRS"
+[ -d "$FAKE_ROOT/staging" ] \
+  && check "staging root is created under the user-writable root" yes yes || check "staging root is created under the user-writable root" yes no
 
 echo "== T6b: string-form KillSignal (SIGINT) is also accepted =="
 setup
@@ -371,6 +379,79 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
   && check "binary swap mv went through sudo" yes yes || check "binary swap mv went through sudo" yes no
 [ "$(grep -c '^sudo systemctl show' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" = 0 ] \
   && check "queries never use sudo" yes yes || check "queries never use sudo" yes no
+[ "$(grep -c '^sudo cp' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 1 ] \
+  && check "prepared copy into INSTALL_DIR went through sudo" yes yes || check "prepared copy into INSTALL_DIR went through sudo" yes no
+[ "$(find "$FAKE_ROOT/opt/snap" -maxdepth 1 -name '.snap-log-forwarder.prep.*' | wc -l | tr -d ' ')" = 0 ] \
+  && check "no prepared temp file left behind" 0 0 || check "no prepared temp file left behind" 0 1
+
+echo "== T17: root-owned destination fails prepare BEFORE the service is stopped =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+chmod 555 "$FAKE_ROOT/opt/snap"
+REMOTE_SUDO=sudo run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+chmod 755 "$FAKE_ROOT/opt/snap"
+check "exit code" 1 $RC
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+[ "$(grep -c 'stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "failure recorded as install stage with rollback=none" yes yes || check "failure recorded as install stage with rollback=none" yes no
+check "no prepared temp file left behind" 0 "$(find "$FAKE_ROOT/opt/snap" -maxdepth 1 -name '.snap-log-forwarder.prep.*' | wc -l | tr -d ' ')"
+
+echo "== T18: symlinked staging base is refused, nothing reaches the target =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap" "$FAKE_ROOT/evil"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+ln -s "$FAKE_ROOT/evil" "$FAKE_ROOT/staging"
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+check "nothing transferred through the symlink" 0 "$(find "$FAKE_ROOT/evil" -mindepth 1 | wc -l | tr -d ' ')"
+[ "$(grep -c 'stage=transfer' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "refusal recorded as transfer failure" yes yes || check "refusal recorded as transfer failure" yes no
+
+echo "== T19: install lock serializes deploys (held lock -> clean refusal) =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+mkdir -p "$FAKE_ROOT/staging/.install.lock.lockdir"   # another deploy holds the lock
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "locked deploy refused" 1 $RC
+check "live binary untouched while locked" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped while locked" active "$(cat "$FAKE_ROOT/svc_state")"
+[ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "locked refusal recorded as install failure" yes yes || check "locked refusal recorded as install failure" yes no
+rmdir "$FAKE_ROOT/staging/.install.lock.lockdir"
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "deploy after lock release succeeded" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" = 1 ] \
+  && check "exactly one deploy logged OK" 1 1 || check "exactly one deploy logged OK" 1 0
+check "no run dirs left after cleanup" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "== T20: invalid SSH_TRANSPORT is rejected before build or any remote call =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+SSH_TRANSPORT=bogus run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "live run exit code" 2 $RC
+check "live run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "live run left no deploy.log" no "$( [ -f "$FAKE_ROOT/deploy.log" ] && echo yes || echo no )"
+rm -f "$FAKE_ROOT/cargo_calls"
+SSH_TRANSPORT=bogus run_deploy NEWBIN "$MERGED_SHA" --dry-run >/dev/null 2>&1
+RC=$?
+check "dry-run exit code" 2 $RC
+check "dry-run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run left the service running" active "$(cat "$FAKE_ROOT/svc_state")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

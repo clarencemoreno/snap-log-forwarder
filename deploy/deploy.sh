@@ -92,6 +92,7 @@ case "$SSH_TRANSPORT" in
     [ -n "$GCP_ZONE" ] || die "GCP_ZONE is required when SSH_TRANSPORT=gcp_iap"
     command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found on this machine"
     ;;
+  *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
 esac
 
 # ---- provenance gate: refuse anything not on origin/main ----
@@ -123,14 +124,24 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # ---- transfer + verified install on the runtime VM ----
-# Per-run staging directory: concurrent deploys never share or overwrite artifacts.
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+# Staging is created privately on the remote: the base is owner-checked and
+# must not be a symlink, permissions are 0700 (umask 077), and each run gets
+# a unique mktemp directory. The install lock lives at a fixed path inside
+# that trusted base; the run directory is removed after install. Concurrent
+# deploys never share or overwrite artifacts.
 REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-/tmp/snap-deploy-staging}"
-REMOTE_STAGING="$REMOTE_STAGING_ROOT/$RUN_ID"
 
 fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
 
-remote_run "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
+REMOTE_STAGING="$(remote_run "umask 077
+if [ -L '$REMOTE_STAGING_ROOT' ]; then echo 'deploy: staging root is a symlink; refusing' >&2; exit 1; fi
+mkdir -p '$REMOTE_STAGING_ROOT' || exit 1
+owner=\$(stat -c %u '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %u '$REMOTE_STAGING_ROOT')
+[ \"\$owner\" = \"\$(id -u)\" ] || { echo 'deploy: staging root not owned by the deploy user; refusing' >&2; exit 1; }
+chmod 700 '$REMOTE_STAGING_ROOT' 2>/dev/null || true
+mktemp -d '$REMOTE_STAGING_ROOT/run.XXXXXXXX'")" || fail_stage transfer
+[ -n "$REMOTE_STAGING" ] || fail_stage transfer
+
 remote_copy "$BIN" "$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
 printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
   remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
@@ -143,6 +154,9 @@ REMOTE_OUT="$(remote_run \
    HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
    flock -n '$REMOTE_STAGING_ROOT/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
 echo "$REMOTE_OUT"
+
+# Remove the private staging run directory; the lock path stays for the next deploy.
+remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
 
 # Parse only the exact, allow-listed result marker; anything else is unknown.
 MARKER="$(printf '%s\n' "$REMOTE_OUT" | grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' | tail -n 1 || true)"

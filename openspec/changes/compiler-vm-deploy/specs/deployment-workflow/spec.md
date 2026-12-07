@@ -34,11 +34,23 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Privileged install operations are narrowly scoped
 - **WHEN** `REMOTE_SUDO` is configured for a runtime VM whose install directory and service management require root
-- **THEN** only file moves into the install directory and systemctl state changes use the sudo prefix; staging writes and status queries run unprivileged
+- **THEN** only operations inside the install directory (prepared-file creation, copy, chmod, backup and swap renames) and systemctl state changes use the sudo prefix; staging writes and status queries run unprivileged
+
+#### Scenario: Prepared binary fails before the service is stopped
+- **WHEN** the new binary cannot be prepared inside `INSTALL_DIR` (e.g. a root-owned destination the deploy user cannot write)
+- **THEN** `install.sh` fails before stopping the service or swapping anything, leaving the running service untouched, and no prepared temp file is left behind
 
 #### Scenario: Staging is user-writable
 - **WHEN** `deploy.sh` transfers artifacts to the runtime VM
-- **THEN** artifacts are staged under the configured `REMOTE_STAGING_ROOT` (default `/tmp/snap-deploy-staging`), not under the possibly root-owned `INSTALL_DIR`
+- **THEN** a private per-run staging directory is created under the configured `REMOTE_STAGING_ROOT` (default `/tmp/snap-deploy-staging`) with `umask 077` and a unique `mktemp` name, never under the possibly root-owned `INSTALL_DIR`; the staging root is removed and per-run directories are cleaned up after install
+
+#### Scenario: Unsafe staging base is refused
+- **WHEN** `REMOTE_STAGING_ROOT` is a symlink or is not owned by the deploy user
+- **THEN** `deploy.sh` refuses to transfer anything, records a transfer-stage failure, and leaves the runtime service untouched
+
+#### Scenario: Invalid SSH_TRANSPORT is rejected up front
+- **WHEN** `SSH_TRANSPORT` is neither `ssh` nor `gcp_iap`
+- **THEN** `deploy.sh` exits with a usage error before running Cargo, building, or invoking any transport, in both dry-run and live modes
 
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 

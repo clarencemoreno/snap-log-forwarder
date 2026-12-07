@@ -41,13 +41,17 @@ REMOTE_SUDO="${REMOTE_SUDO:-}"
 LIVE="$INSTALL_DIR/$BINARY_NAME"
 PREV="$INSTALL_DIR/$BINARY_NAME.prev"
 
-fail() { echo "INSTALL_RESULT rollback=none"; echo "install: $*" >&2; exit 1; }
+fail() { cleanup_prepared 2>/dev/null || true; echo "INSTALL_RESULT rollback=none"; echo "install: $*" >&2; exit 1; }
 result() { echo "INSTALL_RESULT rollback=$1"; }
+cleanup_prepared() { # remove the prepared temp file if it still exists; never fatal
+  if [ -n "${PREPARED:-}" ]; then ${REMOTE_SUDO:-} rm -f "$PREPARED" 2>/dev/null || true; fi
+}
 
 # ---- state this run has established (rollback must never trust stale files) ----
 WAS_RUNNING=0   # service was active before we started
 HAD_LIVE=0      # a live binary existed before this run's swap
 SWAPPED=0       # this run moved the live binary aside
+PREPARED=""     # prepared temp file inside INSTALL_DIR (step 1.5)
 
 rollback_result=none
 
@@ -160,6 +164,7 @@ rollback() {
 abort() { # abort <message>: roll back (best effort) then exit non-zero
   local msg="$1" rb=0
   rollback || rb=1
+  cleanup_prepared || true
   result "$rollback_result"
   echo "install: $msg" >&2
   [ "$rb" = 0 ] || echo "install: FAILED with rollback errors; operator action required" >&2
@@ -174,6 +179,19 @@ NEW="$STAGING_DIR/$BINARY_NAME.new"
   if command -v sha256sum >/dev/null 2>&1; then sha256sum -c --status "$BINARY_NAME.new.sha256"; \
   else shasum -a 256 -c --status "$BINARY_NAME.new.sha256"; fi ) \
   || fail "checksum mismatch for $BINARY_NAME.new; running service untouched"
+
+# ---- 1.5 prepare the new binary inside INSTALL_DIR BEFORE stopping ----
+# INSTALL_DIR may be root-owned: the prepared file is created there with a
+# unique mktemp name through REMOTE_SUDO, copied, chmod'd, and checksum-
+# verified. Any failure aborts with the service still running and nothing
+# swapped — a root-owned destination cannot fail after the drain.
+PREPARED="$(${REMOTE_SUDO:-} mktemp "$INSTALL_DIR/.$BINARY_NAME.prep.XXXXXX")" \
+  || fail "could not create prepared file in $INSTALL_DIR; service untouched"
+${REMOTE_SUDO:-} cp "$NEW" "$PREPARED" || fail "could not copy staged binary into $INSTALL_DIR; service untouched"
+${REMOTE_SUDO:-} chmod 0755 "$PREPARED" || fail "could not chmod prepared file in $INSTALL_DIR; service untouched"
+EXPECTED_SUM="$(awk '{print $1}' "$NEW.sha256")"
+PREP_SUM="$(${REMOTE_SUDO:-} sha256sum "$PREPARED" | awk '{print $1}')"
+[ "$EXPECTED_SUM" = "$PREP_SUM" ] || fail "prepared-file checksum mismatch in $INSTALL_DIR; service untouched"
 
 # ---- 2. bounded graceful stop; only exact `inactive` permits the swap ----
 # The swap gate is ALWAYS an ActiveState query — never `is-active`, which
@@ -193,11 +211,11 @@ if [ "$INITIAL_STATE" != "inactive" ]; then
   stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
 fi
 
-# ---- 3. atomic swap: stage into INSTALL_DIR (same filesystem), then mv ----
-cp "$NEW" "$LIVE.tmp" || abort "could not stage $LIVE.tmp"
-chmod 0755 "$LIVE.tmp" || abort "could not chmod $LIVE.tmp"
-if [ -f "$LIVE" ]; then ${REMOTE_SUDO} mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
-${REMOTE_SUDO} mv "$LIVE.tmp" "$LIVE" || abort "atomic swap failed"
+# ---- 3. atomic swap: back up live, then rename the prepared file over it ----
+# The prepared file was verified in step 1.5; the swap is two renames in the
+# same directory, never a copy into the root-owned destination.
+if [ -f "$LIVE" ]; then ${REMOTE_SUDO:-} mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
+${REMOTE_SUDO:-} mv "$PREPARED" "$LIVE" || abort "atomic swap failed"
 
 # ---- 4. start and health check ----
 ${REMOTE_SUDO} systemctl start "$SERVICE_NAME" || abort "systemctl start failed"

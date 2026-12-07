@@ -71,10 +71,14 @@ WantedBy=multi-user.target
 > `INSTALL_DIR=/usr/local/bin` or repoint the unit.
 >
 > **Permissions:** artifacts stage under `REMOTE_STAGING_ROOT` (default
-> `/tmp/snap-deploy-staging`, user-writable). If `INSTALL_DIR` and service
-> management require root, set `REMOTE_SUDO='sudo -n'` — only file moves into
-> `INSTALL_DIR` and systemctl state changes use it; queries and staging writes
-> stay unprivileged.
+> `/tmp/snap-deploy-staging`); the base is owner-checked, must not be a
+> symlink, is created `0700`, and each run gets a unique `mktemp` directory
+> that is removed after install. If `INSTALL_DIR` and service management
+> require root, set `REMOTE_SUDO='sudo -n'` — it covers operations inside
+> `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup and swap renames)
+> and systemctl state changes; queries and staging writes stay unprivileged.
+> A root-owned destination that the deploy user cannot write fails the
+> prepared-file step *before* the service is stopped, leaving it untouched.
 
 ---
 
