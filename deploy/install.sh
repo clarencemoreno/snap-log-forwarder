@@ -214,8 +214,18 @@ fi
 # ---- 3. atomic swap: back up live, then rename the prepared file over it ----
 # The prepared file was verified in step 1.5; the swap is two renames in the
 # same directory, never a copy into the root-owned destination.
-if [ -f "$LIVE" ]; then ${REMOTE_SUDO:-} mv "$LIVE" "$PREV" || abort "could not back up $LIVE to $PREV"; SWAPPED=1; fi
-${REMOTE_SUDO:-} mv "$PREPARED" "$LIVE" || abort "atomic swap failed"
+if [ -f "$LIVE" ]; then
+  # Back up by hard link: the backup shares the live inode, renamed into
+  # place under the install lock while $LIVE stays put. Interruption anywhere
+  # in this step leaves an executable $LIVE (the old inode, or the prepared
+  # file) — there is no window without a live binary.
+  PREVLINK="$INSTALL_DIR/.$BINARY_NAME.prevlink.$$"
+  ${REMOTE_SUDO:-} ln "$LIVE" "$PREVLINK" || abort "could not hard-link $LIVE for backup"
+  ${REMOTE_SUDO:-} mv "$PREVLINK" "$PREV" || { ${REMOTE_SUDO:-} rm -f "$PREVLINK"; abort "could not move backup link into place"; }
+  SWAPPED=1
+fi
+# Atomic replace: a single rename(2) swaps in the prepared binary.
+${REMOTE_SUDO:-} mv -T "$PREPARED" "$LIVE" || abort "atomic swap failed"
 
 # ---- 4. start and health check ----
 ${REMOTE_SUDO} systemctl start "$SERVICE_NAME" || abort "systemctl start failed"

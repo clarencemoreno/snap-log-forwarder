@@ -14,6 +14,9 @@
 #                        (e.g. 'sudo -n'); empty = run install.sh directly
 #   REMOTE_STAGING_ROOT  user-writable staging root on the runtime VM
 #                        (default: /tmp/snap-deploy-staging)
+#   REMOTE_LOCK_DIR      fixed lock directory on the runtime VM, keyed by
+#                        the canonical live path (default: /run/lock/snap-deploy)
+#                        under REMOTE_SUDO this stays root-owned
 #   REPO_DIR             repo to deploy from            (default: repo containing this script)
 #   SERVICE_NAME         systemd service name           (default: snap-log-forwarder)
 #   INSTALL_DIR          install dir on runtime VM      (default: /opt/snap)
@@ -130,6 +133,12 @@ fi
 # that trusted base; the run directory is removed after install. Concurrent
 # deploys never share or overwrite artifacts.
 REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-/tmp/snap-deploy-staging}"
+REMOTE_LOCK_DIR="${REMOTE_LOCK_DIR:-/run/lock/snap-deploy}"
+# Lock is keyed by the canonical live path so two deploys to the same target
+# serialize even with different staging roots, while deploys to different
+# targets never contend.
+LOCK_KEY="$(printf '%s' "$INSTALL_DIR/$BINARY_NAME" | tr -c 'A-Za-z0-9' '-')"
+REMOTE_LOCK="$REMOTE_LOCK_DIR/snap-deploy-$LOCK_KEY.lock"
 
 fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
 
@@ -138,7 +147,9 @@ if [ -L '$REMOTE_STAGING_ROOT' ]; then echo 'deploy: staging root is a symlink; 
 mkdir -p '$REMOTE_STAGING_ROOT' || exit 1
 owner=\$(stat -c %u '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %u '$REMOTE_STAGING_ROOT')
 [ \"\$owner\" = \"\$(id -u)\" ] || { echo 'deploy: staging root not owned by the deploy user; refusing' >&2; exit 1; }
-chmod 700 '$REMOTE_STAGING_ROOT' 2>/dev/null || true
+chmod 700 '$REMOTE_STAGING_ROOT' || { echo 'deploy: cannot chmod staging root to 0700; refusing' >&2; exit 1; }
+mode=\$(stat -c %a '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %Lp '$REMOTE_STAGING_ROOT')
+[ \"\$mode\" = \"700\" ] || { echo \"deploy: staging root mode is '\$mode', expected 700; refusing\" >&2; exit 1; }
 mktemp -d '$REMOTE_STAGING_ROOT/run.XXXXXXXX'")" || fail_stage transfer
 [ -n "$REMOTE_STAGING" ] || fail_stage transfer
 
@@ -147,12 +158,20 @@ printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
   remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
 remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage transfer
 
-# Installs are serialized with a remote lock so two deploys never swap at once.
-REMOTE_OUT="$(remote_run \
-  "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO' \
-   SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
-   HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
-   flock -n '$REMOTE_STAGING_ROOT/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+# Installs are serialized with a remote lock in a fixed directory (root-owned
+# under REMOTE_SUDO, so the deploy user cannot unlink or replace it), keyed by
+# the canonical live path, and held through install and rollback (install.sh
+# performs the rollback while holding it).
+LOCK_PREP=""
+if [ -n "$REMOTE_SUDO" ]; then
+  LOCK_PREP="${REMOTE_SUDO} touch '$REMOTE_LOCK' && ${REMOTE_SUDO} chmod 0666 '$REMOTE_LOCK' || { echo 'deploy: cannot prepare lock file; refusing' >&2; exit 1; }; "
+fi
+REMOTE_OUT="$(remote_run "
+export SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO'
+export SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS'
+export HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD'
+${REMOTE_SUDO:+$REMOTE_SUDO }mkdir -p '$REMOTE_LOCK_DIR' || { echo 'deploy: cannot create lock dir; refusing' >&2; exit 1; }
+${LOCK_PREP}flock -n '$REMOTE_LOCK' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
 echo "$REMOTE_OUT"
 
 # Remove the private staging run directory; the lock path stays for the next deploy.

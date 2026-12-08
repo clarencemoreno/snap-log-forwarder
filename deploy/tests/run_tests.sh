@@ -70,7 +70,7 @@ case "$1" in
     if [ -f "$FAKE_ROOT/health_fail" ]; then echo stopped > "$STATE"; else echo running > "$STATE"; fi ;;
   restart) echo x >> "$FAKE_ROOT/restart_count"; echo running > "$STATE" ;;
 esac
-exit 0
+
 EOF
   cat > "$STUB/flock" <<'EOF'
 #!/bin/sh
@@ -111,7 +111,7 @@ case "$sub" in
     cp "${positional[0]}" "${dst#*:}" ;;
   *) exit 1 ;;
 esac
-exit 0
+
 EOF
   chmod +x "$STUB/gcloud"
 
@@ -125,6 +125,26 @@ EOF
   cat > "$STUB/sha256sum" <<'EOF'
 #!/bin/sh
 exec shasum -a 256 "$@"
+EOF
+  # mv stub: strips GNU-only flags the platform mv may lack (-T), and can
+  # simulate an interruption exactly at the final atomic replace.
+  cat > "$STUB/mv" <<'EOF'
+#!/bin/sh
+fail_t="${STUB_FAIL_MV_T:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -T) [ "$fail_t" = 1 ] && exit 1; shift ;;
+    --) shift ;;
+    *) break ;;
+  esac
+done
+exec /bin/mv "$@"
+EOF
+  # chmod stub: STUB_CHMOD_FAIL=1 fails the mandatory staging-root chmod 700.
+  cat > "$STUB/chmod" <<'EOF'
+#!/bin/sh
+if [ "${STUB_CHMOD_FAIL:-}" = 1 ] && [ "$1" = 700 ]; then exit 1; fi
+exec /bin/chmod "$@"
 EOF
   chmod +x "$STUB"/*
   export PATH="$STUB:$PATH"
@@ -144,7 +164,8 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
-  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="$FAKE_ROOT/staging" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
+  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" REMOTE_LOCK_DIR="${REMOTE_LOCK_DIR:-$FAKE_ROOT/lock}" \
+  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
   REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
@@ -157,6 +178,7 @@ for f in "$DEPLOY_DIR/deploy.sh" "$DEPLOY_DIR/install.sh"; do
   bash -n "$f" && check "bash -n $(basename "$f")" 0 0 || check "bash -n $(basename "$f")" 0 1
 done
 command -v shellcheck >/dev/null 2>&1 && { shellcheck -S warning -x "$DEPLOY_DIR/deploy.sh" "$DEPLOY_DIR/install.sh" >/dev/null 2>&1 && check "shellcheck (warnings)" 0 0 || check "shellcheck (warnings)" 0 1; } || echo "  skip shellcheck (not installed)"
+
 
 echo "== T1: unmerged SHA is refused =="
 setup
@@ -419,7 +441,9 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo active > "$FAKE_ROOT/svc_state"
-mkdir -p "$FAKE_ROOT/staging/.install.lock.lockdir"   # another deploy holds the lock
+LOCK_KEY="$(printf '%s' "$FAKE_ROOT/opt/snap/snap-log-forwarder" | tr -c 'A-Za-z0-9' '-')"
+mkdir -p "$FAKE_ROOT/lock"
+mkdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"   # another deploy holds the keyed lock
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 RC=$?
 check "locked deploy refused" 1 $RC
@@ -427,7 +451,7 @@ check "live binary untouched while locked" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-
 check "service never stopped while locked" active "$(cat "$FAKE_ROOT/svc_state")"
 [ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
   && check "locked refusal recorded as install failure" yes yes || check "locked refusal recorded as install failure" yes no
-rmdir "$FAKE_ROOT/staging/.install.lock.lockdir"
+rmdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 RC=$?
 check "deploy after lock release succeeded" 0 $RC
@@ -452,6 +476,58 @@ RC=$?
 check "dry-run exit code" 2 $RC
 check "dry-run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
 check "dry-run left the service running" active "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T21: staging chmod failure aborts before any transfer =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+STUB_CHMOD_FAIL=1 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "nothing staged when chmod fails" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy FAILED stage=transfer' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "chmod failure recorded as transfer failure" yes yes || check "chmod failure recorded as transfer failure" yes no
+
+echo "== T22: concurrent deploys to the same target serialize via the keyed lock =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/deactivate_delay"   # deploy A's drain polls slowly, holding the lock
+export DRAIN_TIMEOUT_SECS_OVERRIDE=10
+run_deploy NEWBIN "$MERGED_SHA" > "$FAKE_ROOT/a.log" 2>&1 &
+A_PID=$!
+sleep 1
+REMOTE_STAGING_ROOT="$FAKE_ROOT/stagingB" run_deploy NEWBIN "$MERGED_SHA" > "$FAKE_ROOT/b.log" 2>&1
+B_RC=$?
+wait "$A_PID"
+A_RC=$?
+unset DRAIN_TIMEOUT_SECS_OVERRIDE
+check "first deploy succeeded" 0 $A_RC
+check "second deploy refused (lock held)" 1 $B_RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" = 1 ] \
+  && check "exactly one deploy logged OK" 1 1 || check "exactly one deploy logged OK" 1 0
+[ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "refusal recorded as install failure" yes yes || check "refusal recorded as install failure" yes no
+check "competing deploy used a different staging root" yes "$( [ -d "$FAKE_ROOT/stagingB" ] && echo yes || echo no )"
+
+echo "== T23: interruption just before the final rename leaves an executable live =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+STUB_FAIL_MV_T=1 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "live binary still the old one" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "live binary still executable" yes "$( [ -x "$FAKE_ROOT/opt/snap/snap-log-forwarder" ] && echo yes || echo no )"
+check "backup .prev exists with old content" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev" 2>/dev/null || echo MISSING)"
+check "no prepared temp file left behind" 0 "$(find "$FAKE_ROOT/opt/snap" -name '.snap-log-forwarder.prep.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "rollback restored the service" running "$(cat "$FAKE_ROOT/svc_state")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

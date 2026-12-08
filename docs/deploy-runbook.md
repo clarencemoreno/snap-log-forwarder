@@ -72,13 +72,28 @@ WantedBy=multi-user.target
 >
 > **Permissions:** artifacts stage under `REMOTE_STAGING_ROOT` (default
 > `/tmp/snap-deploy-staging`); the base is owner-checked, must not be a
-> symlink, is created `0700`, and each run gets a unique `mktemp` directory
-> that is removed after install. If `INSTALL_DIR` and service management
+> symlink, is created `0700` and the resulting mode is **re-verified** — a
+> failed chmod or an unexpected mode aborts before any transfer — and each
+> run gets a unique `mktemp` directory that is removed after install.
+> Installation is serialized under `flock -n` on a lock file in
+> `REMOTE_LOCK_DIR` (default `/run/lock/snap-deploy`), **keyed by the
+> canonical live path** so two deploys to the same target always serialize
+> even with different staging roots. Under `REMOTE_SUDO` the lock dir is
+> root-created and the lock file is root-owned `0666` (the deploy user can
+> take the lock but cannot replace it); a failed lock-dir or lock-file
+> preparation is fatal. If `INSTALL_DIR` and service management
 > require root, set `REMOTE_SUDO='sudo -n'` — it covers operations inside
-> `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup and swap renames)
-> and systemctl state changes; queries and staging writes stay unprivileged.
-> A root-owned destination that the deploy user cannot write fails the
-> prepared-file step *before* the service is stopped, leaving it untouched.
+> `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup hard link, swap
+> renames) and systemctl state changes; queries and staging writes stay
+> unprivileged. A root-owned destination that the deploy user cannot write
+> fails the prepared-file step *before* the service is stopped, leaving it
+> untouched.
+>
+> **Swap mechanics:** the backup is a **hard link** to the live inode
+> renamed into `.prev` while the live path stays in place, and the new
+> binary is swapped in with a single `mv -T` — so an interruption anywhere
+> in the swap leaves an executable live binary. `mv -T` requires GNU
+> coreutils (fine on Debian 13; BSD/macOS `mv` lacks `-T`).
 
 ---
 
@@ -122,12 +137,14 @@ make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 2. Clean build from `git archive` of the SHA (working tree untouched).
 3. `cargo test -- --test-threads=1` — deploy aborts if tests fail.
 4. Release build; sha256 of the binary is logged.
-5. Transfer to per-run staging dir on the runtime VM under `flock -n`
-   (concurrent deploys cannot cross artifacts).
+5. Transfer to per-run staging dir on the runtime VM; install runs under
+   `flock -n` on a lock keyed by the canonical live path (concurrent
+   deploys to the same target serialize even with different staging roots).
 6. Remote `install.sh`: verifies checksum **before** touching the service,
-   validates `KillSignal`, drains via `ActiveState=inactive` gate, atomic
-   swap with `.prev` backup, starts, health-checks, and rolls back with
-   `rollback=<outcome>` auditing on any failure.
+   validates `KillSignal`, drains via `ActiveState=inactive` gate, backs up
+   the live binary by hard link to `.prev` and swaps with `mv -T`, starts,
+   health-checks, and rolls back with `rollback=<outcome>` auditing on any
+   failure.
 
 Success looks like a `deploy OK sha=… rollback=none` line in `deploy.log`.
 

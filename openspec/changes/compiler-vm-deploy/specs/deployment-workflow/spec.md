@@ -14,7 +14,7 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time
-- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock on the runtime VM, so artifacts and audit entries never cross SHAs
+- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock in a fixed lock directory on the runtime VM keyed by the canonical live path (`INSTALL_DIR/BINARY_NAME`), so artifacts and audit entries never cross SHAs — even when the two deploys were configured with different staging roots, while deploys to different targets never contend
 
 #### Scenario: Transfer failure is recorded
 - **WHEN** a transfer or lock-acquisition step fails
@@ -48,6 +48,10 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 - **WHEN** `REMOTE_STAGING_ROOT` is a symlink or is not owned by the deploy user
 - **THEN** `deploy.sh` refuses to transfer anything, records a transfer-stage failure, and leaves the runtime service untouched
 
+#### Scenario: Staging permissions are enforced, not best-effort
+- **WHEN** the staging root cannot be chmod'ed to `0700`, or its mode is not exactly `700` after the chmod
+- **THEN** `deploy.sh` aborts with a transfer-stage failure before any artifact is transferred, leaving the runtime service untouched
+
 #### Scenario: Invalid SSH_TRANSPORT is rejected up front
 - **WHEN** `SSH_TRANSPORT` is neither `ssh` nor `gcp_iap`
 - **THEN** `deploy.sh` exits with a usage error before running Cargo, building, or invoking any transport, in both dry-run and live modes
@@ -77,8 +81,12 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 - **THEN** the failed new process is stopped and confirmed `inactive` before the restore, and the service is restarted only if it was running before the deploy
 
 #### Scenario: Swap preparation failures are audited
-- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary to `.prev` fails
+- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary via hard link fails
 - **THEN** the failure is routed through rollback and recorded in `deploy.log` with its rollback status, rather than aborting silently
+
+#### Scenario: Interruption never removes the live binary
+- **WHEN** installation is interrupted anywhere at or after the backup step — including just before the final rename
+- **THEN** the backup is made by hard link (renamed into `.prev` while `$LIVE` stays in place) and the live binary is replaced with a single atomic `mv -T`, so `$LIVE` always exists and is executable, and the rollback target is a hard link to the previous inode that survives independently of `$LIVE`
 
 ### Requirement: Drain Signal Compatibility
 
