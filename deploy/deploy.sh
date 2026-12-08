@@ -14,9 +14,9 @@
 #                        (e.g. 'sudo -n'); empty = run install.sh directly
 #   REMOTE_STAGING_ROOT  user-writable staging root on the runtime VM
 #                        (default: /tmp/snap-deploy-staging)
-#   REMOTE_LOCK_DIR      fixed lock directory on the runtime VM, keyed by
-#                        the canonical live path (default: /run/lock/snap-deploy)
-#                        under REMOTE_SUDO this stays root-owned
+#                        (The install lock is managed entirely by install.sh
+#                        in a fixed, administrator-owned directory keyed by the
+#                        canonical live path; deploy.sh cannot redirect it.)
 #   REPO_DIR             repo to deploy from            (default: repo containing this script)
 #   SERVICE_NAME         systemd service name           (default: snap-log-forwarder)
 #   INSTALL_DIR          install dir on runtime VM      (default: /opt/snap)
@@ -129,18 +129,20 @@ fi
 # ---- transfer + verified install on the runtime VM ----
 # Staging is created privately on the remote: the base is owner-checked and
 # must not be a symlink, permissions are 0700 (umask 077), and each run gets
-# a unique mktemp directory. The install lock lives at a fixed path inside
-# that trusted base; the run directory is removed after install. Concurrent
-# deploys never share or overwrite artifacts.
+# a unique mktemp directory. The install lock is owned by install.sh (a fixed,
+# administrator-owned dir keyed by a hash of the canonical live path) — the
+# orchestrator never names or redirects the lock. The run directory is removed
+# only when the install outcome is CONFIRMED; an ambiguous outcome retains it
+# for manual inspection.
 REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-/tmp/snap-deploy-staging}"
-REMOTE_LOCK_DIR="${REMOTE_LOCK_DIR:-/run/lock/snap-deploy}"
-# Lock is keyed by the canonical live path so two deploys to the same target
-# serialize even with different staging roots, while deploys to different
-# targets never contend.
-LOCK_KEY="$(printf '%s' "$INSTALL_DIR/$BINARY_NAME" | tr -c 'A-Za-z0-9' '-')"
-REMOTE_LOCK="$REMOTE_LOCK_DIR/snap-deploy-$LOCK_KEY.lock"
+REMOTE_STAGING=""
 
-fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
+fail_stage() { # confirmed failure at stage $1: clean partial staging, audit, exit
+  if [ -n "$REMOTE_STAGING" ]; then
+    remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+  fi
+  log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1
+}
 
 REMOTE_STAGING="$(remote_run "umask 077
 if [ -L '$REMOTE_STAGING_ROOT' ]; then echo 'deploy: staging root is a symlink; refusing' >&2; exit 1; fi
@@ -158,28 +160,29 @@ printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
   remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
 remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage transfer
 
-# Installs are serialized with a remote lock in a fixed directory (root-owned
-# under REMOTE_SUDO, so the deploy user cannot unlink or replace it), keyed by
-# the canonical live path, and held through install and rollback (install.sh
-# performs the rollback while holding it).
-LOCK_PREP=""
-if [ -n "$REMOTE_SUDO" ]; then
-  LOCK_PREP="${REMOTE_SUDO} touch '$REMOTE_LOCK' && ${REMOTE_SUDO} chmod 0666 '$REMOTE_LOCK' || { echo 'deploy: cannot prepare lock file; refusing' >&2; exit 1; }; "
-fi
+# install.sh acquires the canonical install lock itself and holds it through
+# validation, preparation, swap, health check, and rollback.
 REMOTE_OUT="$(remote_run "
 export SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO'
 export SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS'
 export HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD'
-${REMOTE_SUDO:+$REMOTE_SUDO }mkdir -p '$REMOTE_LOCK_DIR' || { echo 'deploy: cannot create lock dir; refusing' >&2; exit 1; }
-${LOCK_PREP}flock -n '$REMOTE_LOCK' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
 echo "$REMOTE_OUT"
-
-# Remove the private staging run directory; the lock path stays for the next deploy.
-remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
 
 # Parse only the exact, allow-listed result marker; anything else is unknown.
 MARKER="$(printf '%s\n' "$REMOTE_OUT" | grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' | tail -n 1 || true)"
 if [ -n "$MARKER" ]; then ROLLBACK="${MARKER#INSTALL_RESULT rollback=}"; else ROLLBACK=unknown; fi
+
+# Clean the per-run staging dir ONLY when the outcome is confirmed (install.sh
+# printed its result marker, or the failure happened at a pre-install stage).
+# After an ambiguous failure — crash, disconnect, killed installer — there is
+# no marker: retain the staging dir for manual inspection and audit
+# rollback=unknown rather than deleting evidence or claiming success.
+if [ -n "$MARKER" ]; then
+  remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+else
+  echo "deploy: outcome unknown (no result marker); retaining remote staging '$REMOTE_STAGING' for manual inspection" >&2
+fi
 
 if [ "$RC" = 0 ]; then
   log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"

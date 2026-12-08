@@ -17,6 +17,14 @@
 #                        moves into INSTALL_DIR and systemctl state changes),
 #                        e.g. 'sudo -n'. Empty (default) runs them directly.
 #                        Queries (ActiveState/KillSignal/ExecStart) never use it.
+#   SNAP_DEPLOY_LOCK_DIR test seam only: overrides the install lock directory.
+#                        Production must NOT set it; the default is the fixed,
+#                        administrator-owned /run/lock/snap-deploy, which must
+#                        be root-owned when the default is used. Never set by
+#                        deploy.sh — only direct installer invocations/tests.
+#   SNAP_TEST_HOOK_DIR   test seam only: opt-in pause points around the atomic
+#                        swap so an integration suite can SIGKILL the installer
+#                        at precise moments. Unset in production (zero overhead).
 #
 # The service unit MUST send SIGINT on stop: the application handles only
 # SIGINT (tokio::signal::ctrl_c). `systemctl show -p KillSignal` reports the
@@ -54,6 +62,61 @@ SWAPPED=0       # this run moved the live binary aside
 PREPARED=""     # prepared temp file inside INSTALL_DIR (step 1.5)
 
 rollback_result=none
+
+# ---- 0a. install lock: one canonical flock held for the entire run ----
+# The lock lives in a fixed, administrator-owned directory and is keyed by the
+# SHA-256 (first 32 hex chars) of the CANONICAL live path, so concurrent
+# deploys to the same target serialize even when staging roots or the spelled
+# form of INSTALL_DIR differ, and unrelated targets never contend. The lock is
+# held through validation, preparation, swap, health check, and rollback.
+# The kernel releases it when the holder exits (even on SIGKILL); the lock
+# FILE is kept so the path is stable across runs.
+case "$BINARY_NAME" in */*) fail "BINARY_NAME must be a plain filename, not a path" ;; esac
+[ -d "$INSTALL_DIR" ] || fail "INSTALL_DIR '$INSTALL_DIR' does not exist; create it before deploying (service untouched)"
+CANON_DIR="$(realpath "$INSTALL_DIR")" || fail "cannot resolve canonical INSTALL_DIR '$INSTALL_DIR'"
+LOCK_DIR="${SNAP_DEPLOY_LOCK_DIR:-/run/lock/snap-deploy}"
+[ -L "$LOCK_DIR" ] && fail "lock dir '$LOCK_DIR' is a symlink; refusing"
+LOCK_KEY="$(printf '%s' "$CANON_DIR/$BINARY_NAME" \
+  | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } \
+  | cut -c1-32)"
+LOCK_FILE="$LOCK_DIR/snap-deploy-$LOCK_KEY.lock"
+if [ ! -d "$LOCK_DIR" ]; then
+  ${REMOTE_SUDO:-} mkdir -p "$LOCK_DIR" || fail "cannot create lock dir '$LOCK_DIR'; refusing"
+fi
+lock_owner="$(stat -c %u "$LOCK_DIR" 2>/dev/null || stat -f %u "$LOCK_DIR")"
+lock_mode="$(stat -c %a "$LOCK_DIR" 2>/dev/null || stat -f %Lp "$LOCK_DIR")"
+case "${lock_mode: -2}" in *[2367]*) fail "lock dir '$LOCK_DIR' is group/other-writable (mode $lock_mode); refusing" ;; esac
+if [ -n "${SNAP_DEPLOY_LOCK_DIR:-}" ]; then
+  # Explicit override is a documented test seam: root- or deploy-user-owned is fine.
+  case "$lock_owner" in 0|"$(id -u)") ;; *) fail "lock dir '$LOCK_DIR' owned by uid $lock_owner; refusing" ;; esac
+else
+  # Default dir is administrator-owned: a user-owned lock dir could be removed
+  # and replaced from under the lock, so require root ownership.
+  [ "$lock_owner" = 0 ] || fail "lock dir '$LOCK_DIR' is not root-owned (uid $lock_owner); refusing"
+fi
+if [ ! -e "$LOCK_FILE" ]; then
+  ${REMOTE_SUDO:-} touch "$LOCK_FILE" || fail "cannot create lock file '$LOCK_FILE'; refusing"
+fi
+if [ "$lock_owner" != "$(id -u)" ]; then
+  # Root-owned lock dir: the deploy user cannot create files inside it, so the
+  # lock file must be root-created and world-writable to be flocked by them.
+  ${REMOTE_SUDO:-} chmod 0666 "$LOCK_FILE" || fail "cannot chmod lock file '$LOCK_FILE' to 0666; refusing"
+fi
+# Refusal is a CONFIRMED outcome (nothing was attempted): probe the lock first
+# so the client audits rollback=none and cleans staging. A race lost after the
+# probe falls into the ambiguous bucket (no marker -> rollback=unknown), which
+# is the safe direction.
+if [ "${SNAP_DEPLOY_LOCKED:-}" != 1 ]; then
+  if ! flock -n "$LOCK_FILE" true; then
+    echo "INSTALL_RESULT rollback=none"
+    echo "install: another deploy holds the lock for $CANON_DIR/$BINARY_NAME; refusing" >&2
+    exit 1
+  fi
+  # Re-exec under a non-blocking flock of the canonical lock file, held through
+  # validation, preparation, swap, health check, and rollback.
+  export SNAP_DEPLOY_LOCKED=1
+  exec flock -n "$LOCK_FILE" bash "$0" "$@"
+fi
 
 # ---- 0. validate the unit's effective stop signal BEFORE touching anything ----
 EFFECTIVE_SIGNAL="$(systemctl show -p KillSignal --value "$SERVICE_NAME" 2>/dev/null)" \
@@ -171,6 +234,15 @@ abort() { # abort <message>: roll back (best effort) then exit non-zero
   exit 1
 }
 
+# Optional test seam for the integration suite (unset in production runs):
+# drops a ready file and pauses until the suite releases it, so SIGKILL can be
+# timed exactly around the atomic-replace boundary.
+test_hook() {
+  [ -n "${SNAP_TEST_HOOK_DIR:-}" ] || return 0
+  touch "$SNAP_TEST_HOOK_DIR/$1" || return 0
+  while [ ! -e "$SNAP_TEST_HOOK_DIR/release_$1" ]; do sleep 0.05; done
+}
+
 # ---- 1. verify checksum BEFORE touching the running service ----
 NEW="$STAGING_DIR/$BINARY_NAME.new"
 [ -f "$NEW" ] || fail "staged binary not found: $NEW"
@@ -214,6 +286,7 @@ fi
 # ---- 3. atomic swap: back up live, then rename the prepared file over it ----
 # The prepared file was verified in step 1.5; the swap is two renames in the
 # same directory, never a copy into the root-owned destination.
+test_hook before_swap
 if [ -f "$LIVE" ]; then
   # Back up by hard link: the backup shares the live inode, renamed into
   # place under the install lock while $LIVE stays put. Interruption anywhere
@@ -226,6 +299,7 @@ if [ -f "$LIVE" ]; then
 fi
 # Atomic replace: a single rename(2) swaps in the prepared binary.
 ${REMOTE_SUDO:-} mv -T "$PREPARED" "$LIVE" || abort "atomic swap failed"
+test_hook after_swap
 
 # ---- 4. start and health check ----
 ${REMOTE_SUDO} systemctl start "$SERVICE_NAME" || abort "systemctl start failed"

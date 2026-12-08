@@ -14,7 +14,13 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time
-- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock in a fixed lock directory on the runtime VM keyed by the canonical live path (`INSTALL_DIR/BINARY_NAME`), so artifacts and audit entries never cross SHAs — even when the two deploys were configured with different staging roots, while deploys to different targets never contend
+- **THEN** each uses a unique per-run staging directory, and the installer takes one `flock` in a fixed, administrator-owned lock directory keyed by the SHA-256 of the **canonicalized** live path, holding it through validation, preparation, swap, health check, and rollback — so artifacts and audit entries never cross SHAs even when the two deploys were configured with different staging roots or spelled `INSTALL_DIR` differently, while deploys to different targets never contend
+
+#### Scenario: Lock refusal is a confirmed no-op; ambiguous outcomes are not
+- **WHEN** a deploy is refused because another deploy holds the lock
+- **THEN** the installer emits its result marker with `rollback=none` (nothing was attempted), the deploy audits `stage=install ... rollback=none`, and staging is cleaned
+- **WHEN** the install outcome is unclear — the installer crashed, was killed, or the connection dropped before printing a result marker
+- **THEN** `deploy.log` records `rollback=unknown`, no success is ever claimed, and the per-run staging directory is **retained** on the runtime VM for manual inspection instead of being deleted
 
 #### Scenario: Transfer failure is recorded
 - **WHEN** a transfer or lock-acquisition step fails

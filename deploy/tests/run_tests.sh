@@ -40,6 +40,12 @@ done
 case "$DST" in *:*) REMOTE="${DST#*:}" ;; *) REMOTE="$DST" ;; esac
 mkdir -p "$(dirname "$REMOTE")"
 cp "$SRC" "$REMOTE"
+# Fault injection: STUB_CRASH_INSTALL=1 turns the copied install.sh into one
+# that dies before printing any result marker — a simulated hard crash /
+# disconnect with an unclear install outcome.
+if [ "${STUB_CRASH_INSTALL:-}" = 1 ] && [ "${REMOTE##*/}" = install.sh ]; then
+  { echo 'echo "install: simulated hard crash (test)" >&2'; echo 'exit 9'; cat "$REMOTE"; } > "$REMOTE.crash" && mv "$REMOTE.crash" "$REMOTE"
+fi
 EOF
   cat > "$STUB/systemctl" <<'EOF'
 #!/bin/sh
@@ -164,8 +170,8 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
-  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" REMOTE_LOCK_DIR="${REMOTE_LOCK_DIR:-$FAKE_ROOT/lock}" \
-  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
+  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" SNAP_DEPLOY_LOCK_DIR="${SNAP_DEPLOY_LOCK_DIR:-$FAKE_ROOT/lock}" \
+  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
   REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
@@ -193,7 +199,7 @@ echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/sn
 echo running > "$FAKE_ROOT/svc_state"
 printf 'BAD' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new"
 printf '0000000000000000000000000000000000000000000000000000000000000000  snap-log-forwarder.new\n' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new.sha256"
-OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
+OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" SNAP_DEPLOY_LOCK_DIR="$FAKE_ROOT/lock" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
 check "exit code" 1 $RC
 case "$OUT" in *"checksum mismatch"*) check "mismatch message" yes yes ;; *) check "mismatch message" yes no ;; esac
 check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
@@ -441,7 +447,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo active > "$FAKE_ROOT/svc_state"
-LOCK_KEY="$(printf '%s' "$FAKE_ROOT/opt/snap/snap-log-forwarder" | tr -c 'A-Za-z0-9' '-')"
+LOCK_KEY="$(printf '%s' "$(realpath "$FAKE_ROOT/opt/snap")/snap-log-forwarder" | sha256sum | cut -c1-32)"
 mkdir -p "$FAKE_ROOT/lock"
 mkdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"   # another deploy holds the keyed lock
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
@@ -451,6 +457,8 @@ check "live binary untouched while locked" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-
 check "service never stopped while locked" active "$(cat "$FAKE_ROOT/svc_state")"
 [ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
   && check "locked refusal recorded as install failure" yes yes || check "locked refusal recorded as install failure" yes no
+[ "$(grep -c 'stage=install.*rollback=none' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "lock refusal audited as confirmed no-op" yes yes || check "lock refusal audited as confirmed no-op" yes no
 rmdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 RC=$?
@@ -528,6 +536,22 @@ check "live binary still executable" yes "$( [ -x "$FAKE_ROOT/opt/snap/snap-log-
 check "backup .prev exists with old content" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev" 2>/dev/null || echo MISSING)"
 check "no prepared temp file left behind" 0 "$(find "$FAKE_ROOT/opt/snap" -name '.snap-log-forwarder.prep.*' 2>/dev/null | wc -l | tr -d ' ')"
 check "rollback restored the service" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T24: ambiguous installer crash retains staging and audits rollback=unknown =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(STUB_CRASH_INSTALL=1 run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+[ "$(grep -c 'stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "failure recorded at install stage" yes yes || check "failure recorded at install stage" yes no
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "staging retained on unknown outcome" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "staged binary evidence survives" yes "$(find "$FAKE_ROOT/staging" -name 'snap-log-forwarder.new' 2>/dev/null | head -1 | grep -q . && echo yes || echo no)"
+check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

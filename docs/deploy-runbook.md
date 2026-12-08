@@ -74,18 +74,26 @@ WantedBy=multi-user.target
 > `/tmp/snap-deploy-staging`); the base is owner-checked, must not be a
 > symlink, is created `0700` and the resulting mode is **re-verified** — a
 > failed chmod or an unexpected mode aborts before any transfer — and each
-> run gets a unique `mktemp` directory that is removed after install.
-> Installation is serialized under `flock -n` on a lock file in
-> `REMOTE_LOCK_DIR` (default `/run/lock/snap-deploy`), **keyed by the
-> canonical live path** so two deploys to the same target always serialize
-> even with different staging roots. Under `REMOTE_SUDO` the lock dir is
-> root-created and the lock file is root-owned `0666` (the deploy user can
-> take the lock but cannot replace it); a failed lock-dir or lock-file
-> preparation is fatal. If `INSTALL_DIR` and service management
-> require root, set `REMOTE_SUDO='sudo -n'` — it covers operations inside
-> `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup hard link, swap
-> renames) and systemctl state changes; queries and staging writes stay
-> unprivileged. A root-owned destination that the deploy user cannot write
+> run gets a unique `mktemp` directory. On a **confirmed** outcome the run
+> directory is removed; on an **unclear** outcome (installer crash/kill, lost
+> connection — no result marker) it is **retained** for inspection and the
+> audit records `rollback=unknown`; success is never claimed in that case.
+> Installation is serialized by `install.sh` itself under `flock -n` in a
+> **fixed, administrator-owned** lock directory (default `/run/lock/snap-deploy`,
+> which must be root-owned when the default is used), keyed by the **SHA-256
+> of the canonicalized live path** — so two deploys to the same target always
+> serialize even with different staging roots, and `deploy.sh` can never
+> redirect or split the lock. The lock is held through validation,
+> preparation, swap, health check, and rollback; the kernel releases it when
+> the holder exits (even on SIGKILL) and the lock file is kept. Under
+> `REMOTE_SUDO` the lock dir is root-created and the lock file is root-owned
+> `0666` (the deploy user can take the lock but cannot replace it); a failed
+> lock-dir or lock-file preparation is fatal. Lock **refusal** is a confirmed
+> no-op: `rollback=none`, staging cleaned. If `INSTALL_DIR` and service
+> management require root, set `REMOTE_SUDO='sudo -n'` — it covers operations
+> inside `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup hard link,
+> swap renames), lock-dir/lock-file preparation, and systemctl state changes;
+> queries and staging writes stay unprivileged. A root-owned destination that the deploy user cannot write
 > fails the prepared-file step *before* the service is stopped, leaving it
 > untouched.
 >
@@ -137,9 +145,14 @@ make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 2. Clean build from `git archive` of the SHA (working tree untouched).
 3. `cargo test -- --test-threads=1` — deploy aborts if tests fail.
 4. Release build; sha256 of the binary is logged.
-5. Transfer to per-run staging dir on the runtime VM; install runs under
-   `flock -n` on a lock keyed by the canonical live path (concurrent
-   deploys to the same target serialize even with different staging roots).
+5. Transfer to per-run staging dir on the runtime VM. `install.sh` takes the
+   install lock itself (`flock -n`, keyed by a SHA-256 of the canonicalized
+   live path in a fixed administrator-owned directory) and holds it through
+   validation, preparation, swap, health check, and rollback — concurrent
+   deploys to the same target serialize even with different staging roots;
+   lock refusal is audited `rollback=none`, and an unclear outcome (crash or
+   lost connection, no result marker) is audited `rollback=unknown` with the
+   staging dir retained for inspection.
 6. Remote `install.sh`: verifies checksum **before** touching the service,
    validates `KillSignal`, drains via `ActiveState=inactive` gate, backs up
    the live binary by hard link to `.prev` and swaps with `mv -T`, starts,
