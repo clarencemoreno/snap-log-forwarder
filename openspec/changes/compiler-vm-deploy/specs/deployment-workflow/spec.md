@@ -101,6 +101,8 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 #### Scenario: Interruption never removes the live binary
 - **WHEN** installation is interrupted anywhere at or after the backup step — including just before the final rename
 - **THEN** the backup is made by hard link (renamed into `.prev` while `$LIVE` stays in place) and the live binary is replaced with a single atomic `mv -T`, so `$LIVE` always exists and is executable, and the rollback target is a hard link to the previous inode that survives independently of `$LIVE`
+- **WHEN** a previous interrupted run left `.prev` sharing the live inode (killed between backup and rename)
+- **THEN** the next run clears the stale backup before moving the new one into place — GNU `mv` refuses same-file moves — and the deploy still completes with `.prev` holding the previous build
 
 ### Requirement: Drain Signal Compatibility
 

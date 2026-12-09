@@ -243,6 +243,13 @@ VM is safe for the next one. Keep a clean base image or snapshot in case a
 rebuild is ever wanted, and retain run logs. Give it no production
 credentials or data; never re-point it at staging or production.
 
+A proven local option is **Lima on Apple Silicon**
+(`limactl start --name=snap-itest --cpus=2 --memory=1 template://debian`):
+real Debian 13 with systemd as PID 1 (Apple Container cannot do that),
+~1.6 GB disk, stop/start between runs. First suite execution on such a VM
+(2026-12-09, aarch64): **34 passed, 0 failed, 2 skipped** — recorded in
+`openspec/changes/compiler-vm-deploy/tasks.md` §3.2.
+
 After the suite defects are fixed, provision/reset the VM and run as the
 deploy user:
 

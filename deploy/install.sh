@@ -291,6 +291,12 @@ if [ -f "$LIVE" ]; then
   # file) — there is no window without a live binary.
   PREVLINK="$INSTALL_DIR/.$BINARY_NAME.prevlink.$$"
   ${REMOTE_SUDO:-} ln "$LIVE" "$PREVLINK" || abort "could not hard-link $LIVE for backup"
+  # A previous run killed between the backup and the rename can leave .prev
+  # sharing the LIVE inode (it was a hard link to the same file); mv refuses
+  # same-file moves, so clear the stale backup first. Live keeps its own
+  # link, so nothing is lost — the window between rm and mv is no worse than
+  # the window this backup scheme already has, and $LIVE is never touched.
+  ${REMOTE_SUDO:-} rm -f "$PREV" || { ${REMOTE_SUDO:-} rm -f "$PREVLINK"; abort "could not clear stale backup link"; }
   ${REMOTE_SUDO:-} mv "$PREVLINK" "$PREV" || { ${REMOTE_SUDO:-} rm -f "$PREVLINK"; abort "could not move backup link into place"; }
   SWAPPED=1
 fi

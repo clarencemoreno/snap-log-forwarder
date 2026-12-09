@@ -186,16 +186,33 @@ EOF
   # mv stub: strips GNU-only flags the platform mv may lack (-T), and can
   # simulate an interruption exactly at the final atomic replace.
   cat > "$STUB/mv" <<'EOF'
-#!/bin/sh
+#!/bin/bash
 fail_t="${STUB_FAIL_MV_T:-}"
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -T) [ "$fail_t" = 1 ] && exit 1; shift ;;
-    --) shift ;;
-    *) break ;;
-  esac
+# -T is GNU-only (macOS mv lacks it): honor STUB_FAIL_MV_T, then drop it so
+# the exec is portable. "$@" is otherwise preserved verbatim.
+args=()
+for a in "$@"; do
+  if [ "$a" = "-T" ]; then
+    [ "$fail_t" = 1 ] && exit 1
+    continue
+  fi
+  args+=("$a")
 done
-exec /bin/mv "$@"
+src=""; dst=""
+for a in "${args[@]}"; do
+  case "$a" in -*) continue ;; esac
+  if [ -z "$src" ]; then src="$a"; else dst="$a"; fi
+done
+# GNU-coreutils fidelity: refuse a move where src and dst are the SAME file
+# (same device+inode). macOS mv allows it; Linux mv refuses. Without this the
+# harness cannot catch backup-link collisions like the one a real Debian VM
+# integration run exposed (stale .prev sharing the live inode).
+if [ -n "$src" ] && [ -n "$dst" ] && [ "$src" != "$dst" ] && [ -e "$src" ] && [ -e "$dst" ]; then
+  s="$(stat -c '%d:%i' "$src" 2>/dev/null || stat -f '%d:%i' "$src")"
+  d="$(stat -c '%d:%i' "$dst" 2>/dev/null || stat -f '%d:%i' "$dst")"
+  if [ "$s" = "$d" ]; then echo "mv: '$src' and '$dst' are the same file" >&2; exit 1; fi
+fi
+exec /bin/mv "${args[@]}"
 EOF
   # chmod stub: STUB_CHMOD_FAIL=1 fails the mandatory staging-root chmod 700.
   cat > "$STUB/chmod" <<'EOF'
@@ -635,6 +652,20 @@ for _v in SNAP_DEPLOY_LOCK_DIR SNAP_DEPLOY_LOCKED SNAP_DEPLOY_TEST_MODE; do
   check "$_v left service running" running "$(cat "$FAKE_ROOT/svc_state")"
   check "$_v left live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 done
+
+echo "== T27: stale .prev sharing the live inode does not block the next backup =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+# residue of a run killed between backup and rename: .prev is a hard link to
+# the SAME inode as live; mv refuses same-file moves unless it is cleared first
+ln "$FAKE_ROOT/opt/snap/snap-log-forwarder" "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check ".prev holds the old build" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
+check "deploy logged OK" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
