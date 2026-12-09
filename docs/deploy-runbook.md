@@ -78,18 +78,22 @@ WantedBy=multi-user.target
 > directory is removed; on an **unclear** outcome (installer crash/kill, lost
 > connection — no result marker) it is **retained** for inspection and the
 > audit records `rollback=unknown`; success is never claimed in that case.
-> Installation is serialized by `install.sh` itself under `flock -n` in a
-> **fixed, administrator-owned** lock directory (default `/run/lock/snap-deploy`,
-> which must be root-owned when the default is used), keyed by the **SHA-256
-> of the canonicalized live path** — so two deploys to the same target always
-> serialize even with different staging roots, and `deploy.sh` can never
-> redirect or split the lock. The lock is held through validation,
-> preparation, swap, health check, and rollback; the kernel releases it when
-> the holder exits (even on SIGKILL) and the lock file is kept. Under
-> `REMOTE_SUDO` the lock dir is root-created and the lock file is root-owned
-> `0666` (the deploy user can take the lock but cannot replace it); a failed
-> lock-dir or lock-file preparation is fatal. Lock **refusal** is a confirmed
-> no-op: `rollback=none`, staging cleaned. If `INSTALL_DIR` and service
+> Installation is serialized by `install.sh` itself, which acquires the lock
+> **in-process** (`flock` on an fd held by the installer shell — no re-exec,
+> no sentinel) in a **fixed, administrator-owned** directory
+> (`/run/lock/snap-deploy`, root-owned; provision once with
+> `sudo install -d -o root -g root -m 0755 /run/lock/snap-deploy`), keyed by
+> the **SHA-256 of the canonicalized live path** — so two deploys to the same
+> target always serialize even with different staging roots. There is **no
+> override**: `SNAP_DEPLOY_LOCK_DIR`, `SNAP_DEPLOY_LOCKED`, and
+> `SNAP_DEPLOY_TEST_MODE` in the environment are refused before anything is
+> touched; tests exercise the lock via a patched copy of the script, never
+> via env. The lock is held through validation, preparation, swap, health
+> check, and rollback; the kernel releases it when the holder exits (even on
+> SIGKILL) and the lock file is kept. Under `REMOTE_SUDO` the lock file is
+> root-owned `0666` (the deploy user can take the lock but cannot replace
+> it); a failed lock-dir or lock-file preparation is fatal. Lock **refusal**
+> is a confirmed no-op: `rollback=none`, staging cleaned. If `INSTALL_DIR` and service
 > management require root, set `REMOTE_SUDO='sudo -n'` — it covers operations
 > inside `INSTALL_DIR` (prepared-file `mktemp`/copy/chmod, backup hard link,
 > swap renames), lock-dir/lock-file preparation, and systemctl state changes;
@@ -145,14 +149,16 @@ make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 2. Clean build from `git archive` of the SHA (working tree untouched).
 3. `cargo test -- --test-threads=1` — deploy aborts if tests fail.
 4. Release build; sha256 of the binary is logged.
-5. Transfer to per-run staging dir on the runtime VM. `install.sh` takes the
-   install lock itself (`flock -n`, keyed by a SHA-256 of the canonicalized
-   live path in a fixed administrator-owned directory) and holds it through
-   validation, preparation, swap, health check, and rollback — concurrent
-   deploys to the same target serialize even with different staging roots;
-   lock refusal is audited `rollback=none`, and an unclear outcome (crash or
-   lost connection, no result marker) is audited `rollback=unknown` with the
-   staging dir retained for inspection.
+5. Transfer to per-run staging dir on the runtime VM. `install.sh` acquires
+   the install lock itself — in-process, `flock` on an fd keyed by a SHA-256
+   of the canonicalized live path in the fixed administrator-owned directory
+   (env overrides are refused) — and holds it through validation,
+   preparation, swap, health check, and rollback; concurrent deploys to the
+   same target serialize even with different staging roots; lock refusal is
+   audited `rollback=none`, and an unclear outcome (crash or lost connection,
+   no result marker) is audited `rollback=unknown` with the staging dir
+   retained. A zero exit from the installer WITHOUT a valid result marker is
+   also `rollback=unknown` — success is never claimed on faith.
 6. Remote `install.sh`: verifies checksum **before** touching the service,
    validates `KillSignal`, drains via `ActiveState=inactive` gate, backs up
    the live binary by hard link to `.prev` and swaps with `mv -T`, starts,

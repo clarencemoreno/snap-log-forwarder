@@ -184,7 +184,10 @@ else
   echo "deploy: outcome unknown (no result marker); retaining remote staging '$REMOTE_STAGING' for manual inspection" >&2
 fi
 
-if [ "$RC" = 0 ]; then
+# Success requires BOTH a zero exit and the exact success marker
+# (rollback=none). A zero exit with no valid marker is NOT success: the
+# outcome is unknown, the audit says so, and staging is retained above.
+if [ "$RC" = 0 ] && [ "$ROLLBACK" = none ]; then
   log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"
 else
   log "deploy FAILED stage=install sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"

@@ -46,6 +46,19 @@ cp "$SRC" "$REMOTE"
 if [ "${STUB_CRASH_INSTALL:-}" = 1 ] && [ "${REMOTE##*/}" = install.sh ]; then
   { echo 'echo "install: simulated hard crash (test)" >&2'; echo 'exit 9'; cat "$REMOTE"; } > "$REMOTE.crash" && mv "$REMOTE.crash" "$REMOTE"
 fi
+# Fault injection: STUB_SILENT_INSTALL=1 turns the copied install.sh into one
+# that exits 0 WITHOUT printing any result marker — the success-marker gap.
+if [ "${STUB_SILENT_INSTALL:-}" = 1 ] && [ "${REMOTE##*/}" = install.sh ]; then
+  echo 'exit 0' > "$REMOTE"
+fi
+# Test-side lock-dir injection: the production install.sh hard-codes
+# /run/lock/snap-deploy (fixed, administrator-owned, no env override). This
+# macOS harness has no /run, so the COPIED install.sh gets one line retargeted
+# at the fake lock dir. The script under test (and $DEPLOY_DIR/install.sh)
+# itself is never modified.
+if [ "${REMOTE##*/}" = install.sh ]; then
+  sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$REMOTE" > "$REMOTE.lockpatch" && mv "$REMOTE.lockpatch" "$REMOTE"
+fi
 EOF
   cat > "$STUB/systemctl" <<'EOF'
 #!/bin/sh
@@ -78,16 +91,47 @@ case "$1" in
 esac
 
 EOF
+  cat > "$STUB/_flock.py" <<'PYEOF'
+# flock stub backend: real flock(2) semantics via fcntl, for both forms:
+#   flock [-n] <file> [cmd ...]  — lock the file, run cmd (or hold stdin)
+#   flock [-n] <fd>              — lock the caller's inherited fd and exit;
+#     the lock persists because the caller's own fd (shared open file
+#     description) stays open for its lifetime (install.sh uses this form).
+import fcntl, os, subprocess, sys
+args = sys.argv[1:]
+nb = False
+while args and args[0] in ("-n", "-x", "-u", "-s"):
+    if args[0] == "-n":
+        nb = True
+    args = args[1:]
+if not args:
+    sys.exit(0)
+target = args[0]
+rest = args[1:]
+if target.isdigit():
+    try:
+        fcntl.flock(int(target), fcntl.LOCK_EX | (fcntl.LOCK_NB if nb else 0))
+    except OSError:
+        sys.exit(1)
+    sys.exit(0)
+fd = os.open(target, os.O_RDWR | os.O_CREAT, 0o666)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nb else 0))
+except OSError:
+    sys.exit(1)
+if rest:
+    sys.exit(subprocess.call(rest))
+sys.stdin.read()
+PYEOF
   cat > "$STUB/flock" <<'EOF'
 #!/bin/sh
-# flock stub: `flock -n <lockfile> <cmd> ...` — non-blocking mkdir lock
-# emulation. Fails immediately (exit 1) if the lock is held, like flock -n.
-while [ "${1#-}" != "$1" ]; do shift; done
-lockdir="$1.lockdir"; shift
-mkdir "$lockdir" 2>/dev/null || exit 1
-"$@"; rc=$?
-rmdir "$lockdir" 2>/dev/null || true
-exit $rc
+# flock stub: real flock(2) via python3 (macOS has no flock(1)). Handles
+# `flock [-n] <file> [cmd ...]` and the fd form `flock [-n] <fd>` used by
+# install.sh's in-process locking.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "flock stub requires python3" >&2; exit 127
+fi
+exec python3 "$(dirname "$0")/_flock.py" "$@"
 EOF
 
   # gcloud stub: only `compute ssh` (with --command) and `compute scp`.
@@ -114,7 +158,14 @@ case "$sub" in
     exec bash -c "$command_str" ;;
   scp)
     dst="${positional[1]}"
-    cp "${positional[0]}" "${dst#*:}" ;;
+    cp "${positional[0]}" "${dst#*:}"
+    # Same test-side lock-dir injection as the scp stub: retarget the copied
+    # install.sh's fixed lock dir at the fake root (and drop the root-owned
+    # dir check, which a macOS harness cannot satisfy).
+    remote="${dst#*:}"
+    if [ "${remote##*/}" = install.sh ]; then
+      sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$remote" > "$remote.lockpatch" && mv "$remote.lockpatch" "$remote"
+    fi ;;
   *) exit 1 ;;
 esac
 
@@ -170,8 +221,8 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
-  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" SNAP_DEPLOY_LOCK_DIR="${SNAP_DEPLOY_LOCK_DIR:-$FAKE_ROOT/lock}" \
-  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
+  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" \
+  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_SILENT_INSTALL="${STUB_SILENT_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
   REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
@@ -199,7 +250,8 @@ echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/sn
 echo running > "$FAKE_ROOT/svc_state"
 printf 'BAD' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new"
 printf '0000000000000000000000000000000000000000000000000000000000000000  snap-log-forwarder.new\n' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new.sha256"
-OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" SNAP_DEPLOY_LOCK_DIR="$FAKE_ROOT/lock" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
+sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$DEPLOY_DIR/install.sh" > "$FAKE_ROOT/install.test.sh"
+OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$FAKE_ROOT/install.test.sh" abc123 2>&1)"; RC=$?
 check "exit code" 1 $RC
 case "$OUT" in *"checksum mismatch"*) check "mismatch message" yes yes ;; *) check "mismatch message" yes no ;; esac
 check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
@@ -449,7 +501,10 @@ printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/op
 echo active > "$FAKE_ROOT/svc_state"
 LOCK_KEY="$(printf '%s' "$(realpath "$FAKE_ROOT/opt/snap")/snap-log-forwarder" | sha256sum | cut -c1-32)"
 mkdir -p "$FAKE_ROOT/lock"
-mkdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"   # another deploy holds the keyed lock
+LOCKF="$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock"
+touch "$LOCKF"
+flock "$LOCKF" sleep 30 & HOLDER=$!   # another deploy holds the keyed lock
+sleep 0.3
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 RC=$?
 check "locked deploy refused" 1 $RC
@@ -459,7 +514,7 @@ check "service never stopped while locked" active "$(cat "$FAKE_ROOT/svc_state")
   && check "locked refusal recorded as install failure" yes yes || check "locked refusal recorded as install failure" yes no
 [ "$(grep -c 'stage=install.*rollback=none' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
   && check "lock refusal audited as confirmed no-op" yes yes || check "lock refusal audited as confirmed no-op" yes no
-rmdir "$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock.lockdir"
+kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true
 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 RC=$?
 check "deploy after lock release succeeded" 0 $RC
@@ -552,6 +607,34 @@ check "staging retained on unknown outcome" 1 "$(find "$FAKE_ROOT/staging" -mind
 check "staged binary evidence survives" yes "$(find "$FAKE_ROOT/staging" -name 'snap-log-forwarder.new' 2>/dev/null | head -1 | grep -q . && echo yes || echo no)"
 check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
 check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T25: zero exit without a valid success marker is NOT success =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(STUB_SILENT_INSTALL=1 run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+[ "$(grep -c 'stage=install.*rollback=unknown' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "audited FAILED rollback=unknown" yes yes || check "audited FAILED rollback=unknown" yes no
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+check "staging retained on unknown outcome" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T26: inherited lock override / sentinel variables are rejected =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap" "$FAKE_ROOT/opt/snap/staging"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+for _v in SNAP_DEPLOY_LOCK_DIR SNAP_DEPLOY_LOCKED SNAP_DEPLOY_TEST_MODE; do
+  OUT="$(env "$_v"=whatever INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
+  check "$_v rejected (exit 1)" 1 $RC
+  case "$OUT" in *"cannot be redirected"*) check "$_v rejection message" yes yes ;; *) check "$_v rejection message" yes no ;; esac
+  check "$_v left service running" running "$(cat "$FAKE_ROOT/svc_state")"
+  check "$_v left live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+done
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

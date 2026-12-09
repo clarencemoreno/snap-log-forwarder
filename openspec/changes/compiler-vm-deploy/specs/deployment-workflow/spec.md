@@ -14,7 +14,15 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time
-- **THEN** each uses a unique per-run staging directory, and the installer takes one `flock` in a fixed, administrator-owned lock directory keyed by the SHA-256 of the **canonicalized** live path, holding it through validation, preparation, swap, health check, and rollback — so artifacts and audit entries never cross SHAs even when the two deploys were configured with different staging roots or spelled `INSTALL_DIR` differently, while deploys to different targets never contend
+- **THEN** each uses a unique per-run staging directory, and the installer acquires one `flock` **in-process** (an fd held by the installer shell — no re-exec, no sentinel variable) in a fixed, administrator-owned lock directory keyed by the SHA-256 of the **canonicalized** live path, holding it through validation, preparation, swap, health check, and rollback — so artifacts and audit entries never cross SHAs even when the two deploys were configured with different staging roots or spelled `INSTALL_DIR` differently, while deploys to different targets never contend
+
+#### Scenario: Lock redirection is rejected, not inherited
+- **WHEN** `SNAP_DEPLOY_LOCK_DIR`, `SNAP_DEPLOY_LOCKED`, or `SNAP_DEPLOY_TEST_MODE` is present in the installer's environment
+- **THEN** the installer refuses before touching anything (no marker beyond `rollback=none`, service untouched): the lock is fixed at `/run/lock/snap-deploy` and cannot be redirected or bypassed by inheritance; tests exercise the lock through a patched copy of the script, never through the environment
+
+#### Scenario: Success requires a confirmed marker
+- **WHEN** the installer exits zero but prints no valid `INSTALL_RESULT` marker
+- **THEN** `deploy.sh` does not claim success: it audits `FAILED stage=install ... rollback=unknown`, exits non-zero, and retains the per-run staging directory
 
 #### Scenario: Lock refusal is a confirmed no-op; ambiguous outcomes are not
 - **WHEN** a deploy is refused because another deploy holds the lock

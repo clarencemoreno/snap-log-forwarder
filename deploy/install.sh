@@ -17,11 +17,13 @@
 #                        moves into INSTALL_DIR and systemctl state changes),
 #                        e.g. 'sudo -n'. Empty (default) runs them directly.
 #                        Queries (ActiveState/KillSignal/ExecStart) never use it.
-#   SNAP_DEPLOY_LOCK_DIR test seam only: overrides the install lock directory.
-#                        Production must NOT set it; the default is the fixed,
-#                        administrator-owned /run/lock/snap-deploy, which must
-#                        be root-owned when the default is used. Never set by
-#                        deploy.sh — only direct installer invocations/tests.
+#   SNAP_DEPLOY_LOCK_DIR / SNAP_DEPLOY_LOCKED / SNAP_DEPLOY_TEST_MODE
+#                        FORBIDDEN. The install lock is fixed at
+#                        /run/lock/snap-deploy (administrator-owned) and is
+#                        acquired in-process; any inherited value for these
+#                        variables is rejected before anything is touched.
+#                        Tests exercise the lock through a patched copy of
+#                        this script (see deploy/tests), never through env.
 #   SNAP_TEST_HOOK_DIR   test seam only: opt-in pause points around the atomic
 #                        swap so an integration suite can SIGKILL the installer
 #                        at precise moments. Unset in production (zero overhead).
@@ -74,7 +76,12 @@ rollback_result=none
 case "$BINARY_NAME" in */*) fail "BINARY_NAME must be a plain filename, not a path" ;; esac
 [ -d "$INSTALL_DIR" ] || fail "INSTALL_DIR '$INSTALL_DIR' does not exist; create it before deploying (service untouched)"
 CANON_DIR="$(realpath "$INSTALL_DIR")" || fail "cannot resolve canonical INSTALL_DIR '$INSTALL_DIR'"
-LOCK_DIR="${SNAP_DEPLOY_LOCK_DIR:-/run/lock/snap-deploy}"
+# Overrides are rejected, not ignored: an inherited or exported lock variable
+# could split one target across locks or bypass canonical locking entirely.
+for _v in SNAP_DEPLOY_LOCK_DIR SNAP_DEPLOY_LOCKED SNAP_DEPLOY_TEST_MODE; do
+  eval "[ -z \"\${$_v:-}\" ]" || fail "$_v is set in the environment; the install lock is fixed at /run/lock/snap-deploy and cannot be redirected"
+done
+LOCK_DIR=/run/lock/snap-deploy
 [ -L "$LOCK_DIR" ] && fail "lock dir '$LOCK_DIR' is a symlink; refusing"
 LOCK_KEY="$(printf '%s' "$CANON_DIR/$BINARY_NAME" \
   | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } \
@@ -86,14 +93,9 @@ fi
 lock_owner="$(stat -c %u "$LOCK_DIR" 2>/dev/null || stat -f %u "$LOCK_DIR")"
 lock_mode="$(stat -c %a "$LOCK_DIR" 2>/dev/null || stat -f %Lp "$LOCK_DIR")"
 case "${lock_mode: -2}" in *[2367]*) fail "lock dir '$LOCK_DIR' is group/other-writable (mode $lock_mode); refusing" ;; esac
-if [ -n "${SNAP_DEPLOY_LOCK_DIR:-}" ]; then
-  # Explicit override is a documented test seam: root- or deploy-user-owned is fine.
-  case "$lock_owner" in 0|"$(id -u)") ;; *) fail "lock dir '$LOCK_DIR' owned by uid $lock_owner; refusing" ;; esac
-else
-  # Default dir is administrator-owned: a user-owned lock dir could be removed
-  # and replaced from under the lock, so require root ownership.
-  [ "$lock_owner" = 0 ] || fail "lock dir '$LOCK_DIR' is not root-owned (uid $lock_owner); refusing"
-fi
+# Default dir is administrator-owned: a user-owned lock dir could be removed
+# and replaced from under the lock, so require root ownership.
+[ "$lock_owner" = 0 ] || fail "lock dir '$LOCK_DIR' is not root-owned (uid $lock_owner); refusing"
 if [ ! -e "$LOCK_FILE" ]; then
   ${REMOTE_SUDO:-} touch "$LOCK_FILE" || fail "cannot create lock file '$LOCK_FILE'; refusing"
 fi
@@ -102,20 +104,16 @@ if [ "$lock_owner" != "$(id -u)" ]; then
   # lock file must be root-created and world-writable to be flocked by them.
   ${REMOTE_SUDO:-} chmod 0666 "$LOCK_FILE" || fail "cannot chmod lock file '$LOCK_FILE' to 0666; refusing"
 fi
-# Refusal is a CONFIRMED outcome (nothing was attempted): probe the lock first
-# so the client audits rollback=none and cleans staging. A race lost after the
-# probe falls into the ambiguous bucket (no marker -> rollback=unknown), which
-# is the safe direction.
-if [ "${SNAP_DEPLOY_LOCKED:-}" != 1 ]; then
-  if ! flock -n "$LOCK_FILE" true; then
-    echo "INSTALL_RESULT rollback=none"
-    echo "install: another deploy holds the lock for $CANON_DIR/$BINARY_NAME; refusing" >&2
-    exit 1
-  fi
-  # Re-exec under a non-blocking flock of the canonical lock file, held through
-  # validation, preparation, swap, health check, and rollback.
-  export SNAP_DEPLOY_LOCKED=1
-  exec flock -n "$LOCK_FILE" bash "$0" "$@"
+# Acquire IN-PROCESS: fd 9 belongs to this shell and is held for the rest of
+# the run — validation, preparation, swap, health check, and rollback included.
+# No re-exec, no sentinel variable, nothing to inherit or spoof. Refusal is a
+# CONFIRMED no-op (nothing was attempted): marker rollback=none; only a crash
+# mid-run is ambiguous (client sees no marker -> rollback=unknown).
+exec 9>"$LOCK_FILE" || fail "cannot open lock file '$LOCK_FILE'; refusing"
+if ! flock -n 9; then
+  echo "INSTALL_RESULT rollback=none"
+  echo "install: another deploy holds the lock for $CANON_DIR/$BINARY_NAME; refusing" >&2
+  exit 1
 fi
 
 # ---- 0. validate the unit's effective stop signal BEFORE touching anything ----
@@ -286,7 +284,6 @@ fi
 # ---- 3. atomic swap: back up live, then rename the prepared file over it ----
 # The prepared file was verified in step 1.5; the swap is two renames in the
 # same directory, never a copy into the root-owned destination.
-test_hook before_swap
 if [ -f "$LIVE" ]; then
   # Back up by hard link: the backup shares the live inode, renamed into
   # place under the install lock while $LIVE stays put. Interruption anywhere
@@ -297,6 +294,9 @@ if [ -f "$LIVE" ]; then
   ${REMOTE_SUDO:-} mv "$PREVLINK" "$PREV" || { ${REMOTE_SUDO:-} rm -f "$PREVLINK"; abort "could not move backup link into place"; }
   SWAPPED=1
 fi
+# Pause point immediately BEFORE the final rename (after the backup is in
+# place), so an integration suite can SIGKILL at the exact replace boundary.
+test_hook before_swap
 # Atomic replace: a single rename(2) swaps in the prepared binary.
 ${REMOTE_SUDO:-} mv -T "$PREPARED" "$LIVE" || abort "atomic swap failed"
 test_hook after_swap
