@@ -3,14 +3,16 @@
 #
 # The stubbed harness (tests/run_tests.sh) proves control flow; this suite
 # proves the real thing: real flock(2), real sudo, real rename(2), real
-# systemd. It is DESTRUCTIVE by design and must only run on a DISPOSABLE VM.
+# systemd. It touches systemd, sudo, and process kills, so it must only run
+# on the DEDICATED test VM — which is persistent and re-used across runs
+# (the cleanup trap resets the suite's own state after every run).
 #
 # VM requirements (review round 5):
 #   - Debian 13, ~2 vCPUs, ~512 MiB RAM — a minimal prebuilt image is fine;
 #     nothing here compiles Rust.
 #   - Unprivileged deploy user with passwordless sudo ON THIS VM ONLY.
-#   - Separate from staging and production; recreate/reset it from the clean
-#     image after a run.
+#   - Separate from staging and production; never re-pointed at them. Keep
+#     a clean base image/snapshot in case a rebuild is ever wanted.
 #   - Copy the repo to the VM and run, as the deploy user:
 #       RUN_INTEGRATION=1 make test-deploy-integration
 #
@@ -27,7 +29,7 @@
 set -uo pipefail
 
 if [ "${RUN_INTEGRATION:-0}" != 1 ]; then
-  echo "integration: opt-in suite — set RUN_INTEGRATION=1 on a disposable VM to run"
+  echo "integration: opt-in suite — set RUN_INTEGRATION=1 on the dedicated test VM to run"
   exit 0
 fi
 
@@ -53,7 +55,7 @@ for c in flock sha256sum realpath setsid sudo systemctl python3; do
   command -v "$c" >/dev/null 2>&1 || die "required tool missing: $c"
 done
 [ -x "$INSTALLER" ] || die "installer not found: $INSTALLER"
-sudo -n true 2>/dev/null || die "passwordless sudo required on this (disposable) VM"
+sudo -n true 2>/dev/null || die "passwordless sudo required on the dedicated test VM"
 
 cleanup() {
   sudo -n systemctl stop "$SVC_A" "$SVC_B" 2>/dev/null || true

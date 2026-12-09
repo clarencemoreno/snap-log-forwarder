@@ -228,19 +228,20 @@ after changes to deploy/install/locking behavior and before a deployment
 trial or release—not for every code change.
 
 The suite exercises real `flock(2)`, `sudo`, filesystem ownership,
-`rename(2)`, and systemd. It is destructive: it creates and removes two
-throwaway systemd units (`snap-itest`, `snap-itest-b`) and root-owned
-install dirs (`/opt/snap-itest`, `/opt/snap-itest-b`), and includes
-process-kill tests. Do not run it on the compiler/staging VM or a production
-VM.
+`rename(2)`, and systemd. It creates and removes two throwaway systemd
+units (`snap-itest`, `snap-itest-b`) and root-owned install dirs
+(`/opt/snap-itest`, `/opt/snap-itest-b`), and includes process-kill tests.
+Do not run it on the compiler/staging VM or a production VM — only on the
+dedicated test VM described below.
 
-Use a repeatable, isolated **minimal Debian 13 VM** as a starting point:
-**2 vCPUs and 512 MiB RAM**, no desktop, with a test-only unprivileged deploy
-user and passwordless sudo enabled only inside that VM. The suite does not
-compile Rust; it needs real systemd and Linux filesystem/process behavior.
-Keep a clean base image or snapshot and reset/recreate the test VM after a
-run. “Disposable” means its test state can be discarded safely; retain the
-base image and logs. Give it no production credentials or data.
+Use a **dedicated, persistent test VM** — a minimal Debian 13 instance with
+**2 vCPUs and 512 MiB RAM**, no desktop, with a test-only unprivileged
+deploy user and passwordless sudo enabled only inside that VM. It is
+**re-used across runs, not thrown out**: the suite's cleanup trap resets
+its own state (units, install dirs, lock dir) after every run, so the same
+VM is safe for the next one. Keep a clean base image or snapshot in case a
+rebuild is ever wanted, and retain run logs. Give it no production
+credentials or data; never re-point it at staging or production.
 
 After the suite defects are fixed, provision/reset the VM and run as the
 deploy user:

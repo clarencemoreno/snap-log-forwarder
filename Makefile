@@ -11,7 +11,7 @@ test-deploy:
 	bash deploy/tests/run_tests.sh
 
 # Opt-in real-Linux integration suite for the deploy path (destructive;
-# disposable Debian VM only — see docs/deploy-runbook.md §Integration suite).
+# dedicated Debian test VM only (re-used across runs) — see docs/deploy-runbook.md §Integration suite).
 # Exits immediately unless RUN_INTEGRATION=1 is set on the target VM.
 test-deploy-integration:
 	bash deploy/tests/integration.sh
