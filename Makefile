@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-wait vm-stop
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-wait vm-provision vm-stop
 
 # --- titan-compiler-vm lifecycle (on-demand staging/builder VM) ---
 # The VM runs only as needed: vm-start arms a cloud-side auto-stop
@@ -43,6 +43,12 @@ vm-wait: ## Block until IAP SSH into the VM answers (bounded 180s)
 		sleep 3; \
 	done; \
 	echo "vm-wait: IAP SSH not reachable after 180s" >&2; exit 1
+
+vm-provision: vm-wait ## Idempotent staging prerequisites on the VM (provision.sh)
+	@gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
+		deploy/provision.sh $(COMPILER_VM):provision.sh >/dev/null
+	@gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+		--tunnel-through-iap --command 'bash ~/provision.sh'
 
 vm-stop: ## Stop the VM and verify TERMINATED
 	@gcloud compute instances stop $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE)
