@@ -212,38 +212,49 @@ deploy.log lines: <paste OK line>; rollback path not exercised in prod
 
 ---
 
-## Integration suite (opt-in, real Linux)
+## Integration suite (optional, real Linux)
 
-The stubbed harness (`make test-deploy`) proves control flow, not real
-`flock(2)`/`sudo`/`rename(2)`/systemd behavior. `deploy/tests/integration.sh`
-(`make test-deploy-integration`) covers the real thing, but it is
-**destructive** and must only run on a **disposable** VM:
+The stubbed harness (`make test-deploy`) is the routine deploy-script check.
+The real-Linux integration suite (`deploy/tests/integration.sh`,
+`make test-deploy-integration`) is **opt-in**: it is not a prerequisite of
+`make test`, `make check`, or routine per-change CI. Run it selectively
+after changes to deploy/install/locking behavior and before a deployment
+trial or release—not for every code change.
 
-1. Provision a throwaway Debian VM (e2-micro is fine).
-2. Create an unprivileged deploy user with passwordless sudo **on that VM
-   only**.
-3. Copy the repo there and run, as the deploy user:
-   `RUN_INTEGRATION=1 make test-deploy-integration`
-4. Delete the VM when done.
+The suite exercises real `flock(2)`, `sudo`, filesystem ownership,
+`rename(2)`, and systemd. It is destructive: it creates and removes two
+throwaway systemd units (`snap-itest`, `snap-itest-b`) and root-owned
+install dirs (`/opt/snap-itest`, `/opt/snap-itest-b`), and includes
+process-kill tests. Do not run it on the compiler/staging VM or a production
+VM.
 
-The suite creates and removes two throwaway systemd units
-(`snap-itest`, `snap-itest-b`) and root-owned install dirs
-(`/opt/snap-itest`, `/opt/snap-itest-b`). Coverage: authorized vs denied
-privileged preparation (old PID and digest unchanged), lock contention for
-the same target across different staging roots, concurrent independent
-targets, killing the lock-holder process group, SIGKILL just before/after
-the atomic replace (live stays executable; `.prev` keeps the old digest),
-and partial-copy/checksum abort with the service untouched. Staging-root
+Use a repeatable, isolated **minimal Debian 13 VM** as a starting point:
+**2 vCPUs and 512 MiB RAM**, no desktop, with a test-only unprivileged deploy
+user and passwordless sudo enabled only inside that VM. The suite does not
+compile Rust; it needs real systemd and Linux filesystem/process behavior.
+Keep a clean base image or snapshot and reset/recreate the test VM after a
+run. “Disposable” means its test state can be discarded safely; retain the
+base image and logs. Give it no production credentials or data.
+
+After the suite defects are fixed, provision/reset the VM and run as the
+deploy user:
+
+```bash
+RUN_INTEGRATION=1 make test-deploy-integration
+```
+
+Coverage includes authorized and denied privileged preparation, same-target
+lock contention across different staging roots, independent-target
+concurrency, lock release after killing the holder, SIGKILL before/after
+atomic replacement, and partial-copy/checksum failure. Staging-root
 ownership/symlink/mode rejection and SSH-disconnect → `rollback=unknown`
-+ staging retention are `deploy.sh`-side behaviors covered by harness
-T18/T21/T24 and the failure playbook below — the suite skips them with a
-pointer rather than pretending to test them from inside the VM.
+plus staging retention remain deploy.sh-side behaviors covered by the
+stubbed harness and failure playbook.
 
-> **Status: written, not yet executed.** No disposable VM has been run
-> through this suite yet; recorded evidence must be pasted into
+> **Status: written, not yet executed.** Run this suite selectively, not as a
+> per-change gate. Record its output in
 > `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 when the first run
 > happens.
-
 ---
 
 ## Failure playbook
