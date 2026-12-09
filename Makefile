@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
@@ -10,10 +10,16 @@ test:
 test-deploy:
 	bash deploy/tests/run_tests.sh
 
+# Opt-in real-Linux integration suite for the deploy path (destructive;
+# disposable Debian VM only — see docs/deploy-runbook.md §Integration suite).
+# Exits immediately unless RUN_INTEGRATION=1 is set on the target VM.
+test-deploy-integration:
+	bash deploy/tests/integration.sh
+
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh deploy/tests/integration.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done

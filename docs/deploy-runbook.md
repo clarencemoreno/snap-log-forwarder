@@ -212,6 +212,40 @@ deploy.log lines: <paste OK line>; rollback path not exercised in prod
 
 ---
 
+## Integration suite (opt-in, real Linux)
+
+The stubbed harness (`make test-deploy`) proves control flow, not real
+`flock(2)`/`sudo`/`rename(2)`/systemd behavior. `deploy/tests/integration.sh`
+(`make test-deploy-integration`) covers the real thing, but it is
+**destructive** and must only run on a **disposable** VM:
+
+1. Provision a throwaway Debian VM (e2-micro is fine).
+2. Create an unprivileged deploy user with passwordless sudo **on that VM
+   only**.
+3. Copy the repo there and run, as the deploy user:
+   `RUN_INTEGRATION=1 make test-deploy-integration`
+4. Delete the VM when done.
+
+The suite creates and removes two throwaway systemd units
+(`snap-itest`, `snap-itest-b`) and root-owned install dirs
+(`/opt/snap-itest`, `/opt/snap-itest-b`). Coverage: authorized vs denied
+privileged preparation (old PID and digest unchanged), lock contention for
+the same target across different staging roots, concurrent independent
+targets, killing the lock-holder process group, SIGKILL just before/after
+the atomic replace (live stays executable; `.prev` keeps the old digest),
+and partial-copy/checksum abort with the service untouched. Staging-root
+ownership/symlink/mode rejection and SSH-disconnect → `rollback=unknown`
++ staging retention are `deploy.sh`-side behaviors covered by harness
+T18/T21/T24 and the failure playbook below — the suite skips them with a
+pointer rather than pretending to test them from inside the VM.
+
+> **Status: written, not yet executed.** No disposable VM has been run
+> through this suite yet; recorded evidence must be pasted into
+> `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 when the first run
+> happens.
+
+---
+
 ## Failure playbook
 
 The install is transactional. If any step after the swap fails, `install.sh`
