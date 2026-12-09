@@ -1,4 +1,45 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-stop
+
+# --- titan-compiler-vm lifecycle (on-demand staging/builder VM) ---
+# The VM runs only as needed: vm-start arms a cloud-side auto-stop
+# (scheduling.terminationTime + STOP action) so a forgotten session cannot
+# burn money; vm-stop is always available and verifies TERMINATED. Operator
+# host is macOS (BSD date).
+GCP_PROJECT ?= portfolio-manager-485109
+GCP_ZONE ?= us-central1-a
+COMPILER_VM ?= titan-compiler-vm
+VM_AUTO_STOP_MINUTES ?= 25
+
+vm-status: ## Show titan-compiler-vm state, machine type, auto-stop time
+	@gcloud compute instances describe $(COMPILER_VM) \
+		--project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+		--format='table(name,status.basename(),machineType.basename(),scheduling.terminationTime,scheduling.preemptible)'
+
+vm-start: ## Start the VM, wait for RUNNING, arm the cloud auto-stop
+	# termination_time can only be set while the instance is STOPPED (GCP
+	# rejects changes while RUNNING), so arm the auto-stop FIRST, then start.
+	@stop_at=$$(date -u -v+$(VM_AUTO_STOP_MINUTES)M +%Y-%m-%dT%H:%M:%SZ); \
+	gcloud beta compute instances set-scheduling $(COMPILER_VM) \
+		--project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+		--termination-time="$$stop_at" --instance-termination-action=STOP \
+		|| { echo "vm-start: could not arm auto-stop (instance already RUNNING? stop it first)" >&2; exit 1; }
+	@gcloud compute instances start $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE)
+	@st=""; for i in $$(seq 1 60); do \
+		st=$$(gcloud compute instances describe $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --format='value(status)'); \
+		[ "$$st" = RUNNING ] && break; sleep 2; \
+	done; \
+	[ "$$st" = RUNNING ] || { echo "vm-start: not RUNNING after 120s" >&2; exit 1; }
+	@gcloud compute instances describe $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+		--format='value(scheduling.terminationTime)' | grep -q . \
+		|| { echo "vm-start: auto-stop time not set/readable" >&2; exit 1; }
+	@echo "vm-start: RUNNING; cloud auto-stop armed (see vm-status)"
+
+vm-stop: ## Stop the VM and verify TERMINATED
+	@gcloud compute instances stop $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE)
+	@for i in $$(seq 1 60); do \
+		st=$$(gcloud compute instances describe $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --format='value(status)'); \
+		[ "$$st" = TERMINATED ] && { echo "vm-stop: TERMINATED"; exit 0; }; sleep 2; \
+	done; echo "vm-stop: not TERMINATED after 120s" >&2; exit 1
 
 check:
 	cargo check
