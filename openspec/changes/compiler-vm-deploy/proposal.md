@@ -22,7 +22,7 @@ A **single, simplest deploy path** — one way, no alternatives kept live:
    - `git fetch && git checkout <sha>`
    - `cargo test -- --test-threads=1` and `cargo build --release` on the target platform
    - `sha256sum` of the produced binary
-   - `scp` binary + `.sha256` to the trader VM over the internal VPC IP (no inbound internet exposure)
+   - `scp` binary + `.sha256` to the trader VM over the IAP tunnel (`gcloud compute scp --tunnel-through-iap`) — the runtime VM has no reachable plain SSH; internal VPC SSH applies only where the topology provides it (no inbound internet exposure either way)
 3. Trader VM `install.sh` (invoked by `deploy.sh`):
    - verify `sha256sum -c`
    - stop the service via systemd, configured with `KillSignal=SIGINT` so the stop triggers the forwarder's existing graceful drain (30 s timeout) — the app currently handles only SIGINT (`tokio::signal::ctrl_c`, `src/gcl.rs`); adding SIGTERM support is a separate future code change, not part of this deploy work
