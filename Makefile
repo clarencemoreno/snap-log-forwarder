@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-wait vm-provision vm-stop
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-wait vm-provision build-staging vm-stop
 
 # --- titan-compiler-vm lifecycle (on-demand staging/builder VM) ---
 # The VM runs only as needed: vm-start arms a cloud-side auto-stop
@@ -44,11 +44,36 @@ vm-wait: ## Block until IAP SSH into the VM answers (bounded 180s)
 	done; \
 	echo "vm-wait: IAP SSH not reachable after 180s" >&2; exit 1
 
-vm-provision: vm-wait ## Idempotent staging prerequisites on the VM (provision.sh)
-	@gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
-		deploy/provision.sh $(COMPILER_VM):provision.sh >/dev/null
-	@gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
-		--tunnel-through-iap --command 'bash ~/provision.sh'
+# Every target that powers the VM on MUST stop it again before returning —
+# success or failure — never relying on the cloud auto-stop as the primary
+# mechanism (it is only the safety net). The rc-preserving guard below runs
+# vm-stop even when the body fails.
+vm-provision: vm-wait ## Idempotent staging prerequisites on the VM, then stop the VM
+	@rc=0; { \
+		gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
+			deploy/provision.sh $(COMPILER_VM):provision.sh >/dev/null && \
+		gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+			--tunnel-through-iap --command 'bash ~/provision.sh'; \
+	} || rc=$$?; \
+	$(MAKE) vm-stop || { echo "vm-provision: WARNING vm-stop FAILED — stop the VM manually" >&2; rc=1; }; \
+	exit $$rc
+
+# Already-merged application SHA to build (default: origin/main). The VM
+# never builds from a branch name or local HEAD.
+SRC_SHA ?= $(shell git rev-parse origin/main)
+
+build-staging: vm-start vm-wait ## Build SRC_SHA on the VM (15-min deadline), verify ELF arch + sha256, then stop the VM
+	@rc=0; { \
+		echo "build-staging: building merged SHA $(SRC_SHA)" && \
+		git archive --format=tar.gz -o /tmp/snap-src.tar.gz $(SRC_SHA) && \
+		gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
+			/tmp/snap-src.tar.gz deploy/build-staging.sh $(COMPILER_VM):/tmp/ >/dev/null && \
+		gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+			--tunnel-through-iap --command 'bash /tmp/build-staging.sh /tmp/snap-src.tar.gz'; \
+	} || rc=$$?; \
+	rm -f /tmp/snap-src.tar.gz; \
+	$(MAKE) vm-stop || { echo "build-staging: WARNING vm-stop FAILED — stop the VM manually" >&2; rc=1; }; \
+	exit $$rc
 
 vm-stop: ## Stop the VM and verify TERMINATED
 	@gcloud compute instances stop $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE)
