@@ -150,7 +150,9 @@ impl TokenSource {
                 (user.token_uri.clone(), Some(body), false)
             }
         };
-        let mut request = self.client.post(url);
+        // The GCE metadata server accepts GET only (a POST is answered with
+        // 411 Length Required); OAuth token endpoints take POST.
+        let mut request = if metadata { self.client.get(url) } else { self.client.post(url) };
         if metadata { request = request.header("Metadata-Flavor", "Google"); }
         if let Some(form) = form { request = request.form(&form); }
         else if !metadata && matches!(&self.provider, Provider::TokenUrl(_)) { request = request.json(&json!({})); }
@@ -175,4 +177,52 @@ impl TokenSource {
 
 fn nonempty_env(key: &str) -> Option<String> {
     env::var(key).ok().filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // The GCE metadata token endpoint accepts GET only; a POST is answered
+    // with 411 Length Required. This test pins the request method by pointing
+    // the metadata provider at a local one-shot listener.
+    #[tokio::test]
+    async fn metadata_token_request_uses_get() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"access_token":"metadata-token","expires_in":3600,"token_type":"Bearer"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            let _ = stream.flush();
+            req
+        });
+
+        std::env::set_var("GCE_METADATA_TOKEN_URL", format!("http://{}/token", addr));
+        let result = {
+            let client = reqwest::Client::new();
+            let mut ts = TokenSource::from_env(client, Duration::from_secs(60)).unwrap();
+            ts.get(false).await
+        };
+        std::env::remove_var("GCE_METADATA_TOKEN_URL");
+
+        let req = server.join().unwrap();
+        let request_line = req.split('\n').next().unwrap_or("").trim().to_owned();
+        assert!(
+            request_line.starts_with("GET "),
+            "metadata token request must be GET, got: {request_line}"
+        );
+        assert_eq!(result.unwrap(), "metadata-token");
+    }
 }
