@@ -263,11 +263,38 @@ run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake ru
   bash "$DEPLOY_DIR/deploy.sh" "$2" ${3:-}
 }
 
-# mk_prebuilt <content> — create a fake prebuilt artifact + a VALID trusted
-# manifest bound to $MERGED_SHA; exports PREBUILT_BIN/PREBUILT_MANIFEST and a
-# STUB_FILE_OUT reporting an ELF x86-64 artifact.
+# elf_fixture <path> <etype 1=REL|2=EXEC|3=DYN> <machine dec 62=x86-64> <interp 0|1>
+# Writes a minimal but structurally valid ELF64 header (plus one PT_INTERP
+# program header when interp=1) so deploy.sh's header gate parses REAL bytes.
+elf_fixture() {
+  local path="$1" etype="$2" machine="$3" interp="$4"
+  local m_lo m_hi et_lo
+  m_lo=$(printf '%03o' $((machine & 255))); m_hi=$(printf '%03o' $(((machine >> 8) & 255)))
+  et_lo=$(printf '%03o' "$etype")
+  {
+    printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000'
+    printf "\\$et_lo\000\\$m_lo\\$m_hi"
+    printf '\001\000\000\000'
+    printf '\000\000\000\000\000\000\000\000'
+    if [ "$interp" = 1 ]; then printf '\100\000\000\000\000\000\000\000'; else printf '\000\000\000\000\000\000\000\000'; fi
+    printf '\000\000\000\000\000\000\000\000'
+    printf '\000\000\000\000'
+    printf '\100\000\070\000'
+    if [ "$interp" = 1 ]; then printf '\001\000'; else printf '\000\000'; fi
+    printf '\000\000\000\000\000\000'
+  } > "$path"
+  if [ "$interp" = 1 ]; then
+    { printf '\003\000\000\000\170\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\034\000\000\000\000\000\000\000\034\000\000\000\000\000\000\000\004\000\000\000\100\000\000\000\000\000\000\000'
+      printf '/lib64/ld-linux-x86-64.so.2\0'; } >> "$path"
+  fi
+}
+
+# mk_prebuilt — create a prebuilt artifact + a VALID trusted manifest bound to
+# $MERGED_SHA; exports PREBUILT_BIN/PREBUILT_MANIFEST and a STUB_FILE_OUT.
+# Default fixture: an x86-64 PIE (accepted kind). Override with FIX_ETYPE /
+# FIX_MACHINE / FIX_INTERP / FIX_FILE_OUT for rejection fixtures.
 mk_prebuilt() {
-  printf '%s' "$1" > "$FAKE_ROOT/artifact"
+  elf_fixture "$FAKE_ROOT/artifact" "${FIX_ETYPE:-3}" "${FIX_MACHINE:-62}" "${FIX_INTERP:-1}"
   PREBUILT_BIN="$FAKE_ROOT/artifact" PREBUILT_MANIFEST="$FAKE_ROOT/manifest"; export PREBUILT_BIN PREBUILT_MANIFEST
   _sum="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
   cat > "$FAKE_ROOT/manifest" <<EOF
@@ -284,7 +311,7 @@ BUILD_ELAPSED_S=110
 TEST_ELAPSED_S=95
 EOF
   # file(1) stub output format matches `file -b` (content only, no filename).
-  STUB_FILE_OUT="ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked"; export STUB_FILE_OUT
+  STUB_FILE_OUT="${FIX_FILE_OUT:-ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2}"; export STUB_FILE_OUT
 }
 
 echo "== syntax =="
@@ -712,7 +739,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 sed -i.bak "s|^GIT_SHA=.*|GIT_SHA=0000000000000000000000000000000000000000|" "$FAKE_ROOT/manifest"
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 2 $RC
@@ -726,7 +753,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 printf 'TAMPERED' >> "$FAKE_ROOT/artifact"
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 2 $RC
@@ -739,23 +766,23 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 sed -i.bak "s|^ARCH=.*|ARCH=aarch64|" "$FAKE_ROOT/manifest"
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "manifest aarch64 refused (exit 2)" 2 $RC
 case "$OUT" in *"ARCH must be x86-64"*) check "names the arch problem" yes yes ;; *) check "names the arch problem" yes no ;; esac
 # Manifest claims x86-64 but the artifact itself is not: the file(1) check must
 # catch it even when the manifest lies.
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 STUB_FILE_OUT="ELF 64-bit LSB pie executable, ARM aarch64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
 check "lying manifest + arm64 ELF refused" 2 $?
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 STUB_FILE_OUT="Mach-O 64-bit executable arm64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
 check "non-ELF artifact refused" 2 $?
 # Real file(1), no stub: a TEXT file whose NAME contains "ELF x86-64" must be
 # refused — file -b reports content, so the filename cannot spoof the check.
 # The digest is rebound to the spoof file so the arch check is what fires.
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 printf 'this is definitely not an ELF binary' > "$FAKE_ROOT/ELF-x86-64-spoof"
 _spoof_sum="$(shasum -a 256 "$FAKE_ROOT/ELF-x86-64-spoof" | awk '{print $1}')"
 sed -i.bak "s|^ARTIFACT_SHA256=.*|ARTIFACT_SHA256=$_spoof_sum|" "$FAKE_ROOT/manifest"
@@ -769,7 +796,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 OUT="$(unset PREBUILT_MANIFEST; run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "no manifest env: exit 2" 2 $RC
 case "$OUT" in *"requires PREBUILT_MANIFEST"*) check "names the missing manifest" yes yes ;; *) check "names the missing manifest" yes no ;; esac
@@ -777,12 +804,12 @@ rm -f "$FAKE_ROOT/manifest"
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "missing manifest file: exit 2" 2 $RC
 case "$OUT" in *"PREBUILT_MANIFEST not found"*) check "names the missing file" yes yes ;; *) check "names the missing file" yes no ;; esac
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 ln -s "$FAKE_ROOT/artifact" "$FAKE_ROOT/artifact.link"
 OUT="$(PREBUILT_BIN="$FAKE_ROOT/artifact.link" run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "symlinked artifact: exit 2" 2 $RC
 case "$OUT" in *"symlink"*) check "names the symlink refusal" yes yes ;; *) check "names the symlink refusal" yes no ;; esac
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 echo 'EVIL=1' >> "$FAKE_ROOT/manifest"
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "unknown manifest key refused (exit 2)" 2 $RC
@@ -794,7 +821,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
   run_deploy '' "$MERGED_SHA" --dry-run >/dev/null 2>&1
 RC=$?
@@ -809,10 +836,10 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
-check "live binary is the prebuilt artifact" PREBUILTNEW "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "live binary is the prebuilt artifact" "$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
 check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
 check "local build skipped" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
 case "$OUT" in *"local build and tests SKIPPED"*) check "skip disclosed in output" yes yes ;; *) check "skip disclosed in output" yes no ;; esac
@@ -824,7 +851,7 @@ mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
 touch "$FAKE_ROOT/health_fail"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
@@ -836,10 +863,11 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
+_expected_sum="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
 OUT="$(STUB_TAMPER_ORIGINAL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
-check "live binary is the SNAPSHOT content, not the tampered original" PREBUILTNEW "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "live binary is the SNAPSHOT content, not the tampered original" "$_expected_sum" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
 check "original artifact was actually tampered mid-run" TAMPERED-AFTER-SNAPSHOT "$(cat "$FAKE_ROOT/artifact")"
 check "no false success (audit rollback=none)" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
 
@@ -848,7 +876,7 @@ setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"
-mk_prebuilt PREBUILTNEW
+mk_prebuilt
 OUT="$(STUB_CRASH_INSTALL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 1 $RC
 case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
@@ -856,6 +884,45 @@ check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log"
 check "audited rollback=unknown" 1 "$(grep -c 'stage=install.*rollback=unknown' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
 check "staging retained for inspection" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
 check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T37: ELF header type gate rejects objects/libs, accepts executables =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+# 1) x86-64 relocatable object (ET_REL): header bytes are authoritative even
+#    when file(1) would describe it generically.
+FIX_ETYPE=1 FIX_FILE_OUT="ELF 64-bit LSB relocatable, x86-64, version 1 (SYSV)" mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_REL .o refused (exit 2)" 2 $RC
+case "$OUT" in *"relocatable object"*) check "names the object problem" yes yes ;; *) check "names the object problem" yes no ;; esac
+check "nothing transferred for .o" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+# 2) x86-64 shared library (ET_DYN without PT_INTERP)
+FIX_ETYPE=3 FIX_INTERP=0 FIX_FILE_OUT="ELF 64-bit LSB shared object, x86-64, version 1 (SYSV)" mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_DYN shared object refused (exit 2)" 2 $RC
+case "$OUT" in *"shared library, not a PIE"*) check "names the shared-object problem" yes yes ;; *) check "names the shared-object problem" yes no ;; esac
+check "nothing transferred for .so" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+# 3) plain ET_EXEC x86-64 executable: accepted
+FIX_ETYPE=2 FIX_INTERP=0 FIX_FILE_OUT="ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked" mk_prebuilt
+_exp="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_EXEC accepted (exit 0)" 0 $RC
+check "ET_EXEC installed live" "$_exp" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+# 4) x86-64 PIE (ET_DYN + PT_INTERP): accepted
+mk_prebuilt
+_exp="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "PIE accepted (exit 0)" 0 $RC
+check "PIE installed live" "$_exp" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+# 5) wrong architecture in the header (aarch64=183) with a lying file(1):
+#    the header machine field must catch it.
+FIX_MACHINE=183 mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "aarch64 header refused despite file(1) lie (exit 2)" 2 $RC
+case "$OUT" in *"not x86-64"*) check "names the machine problem" yes yes ;; *) check "names the machine problem" yes no ;; esac
+check "nothing transferred for wrong arch" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped across ELF-type cases" running "$(cat "$FAKE_ROOT/svc_state")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

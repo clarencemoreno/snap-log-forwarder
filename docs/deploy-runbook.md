@@ -145,14 +145,18 @@ replacing it mid-run cannot affect the transfer. The manifest's `GIT_SHA` must
 equal the resolved deploy SHA (and stay on `origin/main`), `ARTIFACT_SHA256`
 must equal the snapshot's SHA-256, `ARCH`/`OS` must be `x86-64`/`Linux`, and
 `file -b` (content only — a filename cannot spoof it) must report an ELF
-64-bit x86-64 binary. Unknown manifest keys, duplicate keys, and symlinked
-artifact/manifest are refused. The skipped local build is disclosed in the
+64-bit x86-64 binary, and the **ELF header type gate** parses the header
+bytes directly: only `ET_EXEC`, or `ET_DYN` with a `PT_INTERP` segment (PIE
+executable), is accepted — relocatable objects (`.o`) and shared libraries are
+rejected even if `file(1)` would describe them generically. Unknown manifest
+keys, duplicate keys, and symlinked artifact/manifest are refused. The skipped local build is disclosed in the
 deploy log (`PREBUILT_BIN mode: ... SKIPPED`). Test evidence for a prebuilt
 deploy comes from the builder (`cargo test --locked -- --test-threads=1`
 recorded in the manifest's `TESTS` field).
-Harness coverage: T28–T36 (wrong SHA/digest/arch, missing manifest, filename
-spoof against the real `file(1)`, dry-run with zero transport calls, happy
-path, TOCTOU tamper-after-snapshot, rollback, ambiguous outcome).
+Harness coverage: T28–T37 (wrong SHA/digest/arch, missing manifest, filename
+spoof against the real `file(1)`, ELF-type fixture matrix — `.o`/`.so`/
+EXEC/PIE/wrong-arch header, dry-run with zero transport calls, happy path,
+TOCTOU tamper-after-snapshot, rollback, ambiguous outcome).
 
 ## 2. Dry run (task 3.1)
 

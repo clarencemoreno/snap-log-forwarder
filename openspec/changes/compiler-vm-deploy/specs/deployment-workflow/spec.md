@@ -18,7 +18,7 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Prebuilt artifact is validated as an immutable snapshot
 - **WHEN** `deploy.sh` validates a `PREBUILT_BIN` artifact for transfer
-- **THEN** it SHALL first copy the artifact and manifest into a private `mktemp -d` snapshot (umask 077), validate the snapshot's OWN bytes (SHA-256 against the manifest, and `file -b` — content only, so a filename cannot spoof it — must report an ELF 64-bit x86-64 binary), upload that same immutable snapshot copy, and never reopen the original path afterwards; the snapshot is removed by an EXIT trap after the outcome is known
+- **THEN** it SHALL first copy the artifact and manifest into a private `mktemp -d` snapshot (umask 077), validate the snapshot's OWN bytes (SHA-256 against the manifest, `file -b` content check, and an ELF header type gate that parses the header bytes directly — accepting only ELF64 x86-64 `ET_EXEC`, or `ET_DYN` with a `PT_INTERP` program header (PIE executable), and rejecting `ET_REL` objects and interpreter-less shared objects), upload that same immutable snapshot copy, and never reopen the original path afterwards; the snapshot is removed by an EXIT trap after the outcome is known
 
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time

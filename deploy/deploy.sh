@@ -117,6 +117,44 @@ fi
 log "SHA $SHA verified on origin/main"
 
 # ---- artifact selection: local build (default) or verified prebuilt ----
+# ELF header type gate: parse the header bytes directly (od, portable).
+# Accepts ELF64 x86-64 ET_EXEC; accepts ET_DYN only with a PT_INTERP program
+# header (PIE executable); rejects ET_REL and interpreter-less ET_DYN.
+elf_le() { # elf_le <file> <offset> <nbytes> -> little-endian integer
+  local hx
+  hx="$(od -An -tx1 -j"$2" -N"$3" -- "$1" | tr -d ' \n')"
+  [ -n "$hx" ] || return 1
+  local v="" i
+  for (( i=$(( ${#hx} / 2 )); i>0; i-- )); do v="$v${hx:$(( (i-1)*2 )):2}"; done
+  printf '%s' "$((16#$v))"
+}
+elf_gate() {
+  local f="$1" hdr class etype machine phoff phentsize phnum i hx
+  hdr="$(od -An -tx1 -j0 -N64 -- "$f" | tr -d ' \n')"
+  [ "${#hdr}" -ge 128 ] || die "artifact too short to be an ELF header"
+  class="${hdr:8:2}"
+  [ "$class" = "02" ] || die "artifact is not ELF64 (class byte $class)"
+  etype="$(elf_le "$f" 16 2)" || die "cannot read ELF e_type"
+  machine="$(elf_le "$f" 18 2)" || die "cannot read ELF e_machine"
+  [ "$machine" = 62 ] || die "ELF machine is $machine, not x86-64 (62)"
+  case "$etype" in
+    2) return 0 ;;  # ET_EXEC: a runnable executable
+    3) ;;           # ET_DYN: acceptable only as a PIE (PT_INTERP required)
+    1) die "ELF type ET_REL (relocatable object) is not a runnable binary" ;;
+    *) die "ELF type $etype is neither ET_EXEC nor ET_DYN" ;;
+  esac
+  phoff="$(elf_le "$f" 32 8)"; phentsize="$(elf_le "$f" 54 2)"; phnum="$(elf_le "$f" 56 2)"
+  if [ "$phnum" -lt 1 ] || [ "$phentsize" -lt 4 ]; then
+    die "ET_DYN artifact without PT_INTERP is a shared library, not a PIE executable"
+  fi
+  [ "$phnum" -lt 1024 ] || die "ET_DYN artifact has implausible program headers (phnum=$phnum)"
+  for (( i=0; i<phnum; i++ )); do
+    hx="$(od -An -tx1 -j"$((phoff + i * phentsize))" -N4 -- "$f" | tr -d ' \n')"
+    [ "${hx:0:2}" = "03" ] && return 0   # p_type == PT_INTERP
+  done
+  die "ET_DYN artifact without PT_INTERP is a shared library, not a PIE executable"
+}
+
 # PREBUILT_BIN is opt-in for target-architecture builds (e.g. an amd64 builder
 # feeding an amd64 runtime). The artifact must be bound by a trusted manifest
 # to the exact merged SHA, its SHA-256, and the Linux x86-64 architecture;
@@ -168,10 +206,15 @@ verify_prebuilt() {
   SUM="$(sha256_file "$SNAP_BIN")"
   [ "$SUM" = "$m_sum" ] || die "artifact sha256 ($SUM) does not match manifest ARTIFACT_SHA256 ($m_sum)"
   # -b reports the CONTENT only; a filename containing "ELF x86-64" cannot
-  # satisfy this check. Require a genuine ELF64 x86-64 executable.
+  # satisfy this check.
   FILE_OUT="$(LC_ALL=C file -b -- "$SNAP_BIN")"
   case "$FILE_OUT" in "ELF 64-bit"*) ;; *) die "PREBUILT_BIN is not an ELF 64-bit binary: $FILE_OUT" ;; esac
   case "$FILE_OUT" in *x86-64*) ;; *) die "PREBUILT_BIN architecture is not x86-64: $FILE_OUT" ;; esac
+  # file(1) strings can be stubbed, truncated, or generic — the ELF header
+  # bytes are authoritative. Accept only ET_EXEC, or ET_DYN with a PT_INTERP
+  # program header (a PIE executable); reject ET_REL objects and DYN shared
+  # libraries, which are not runnable binaries.
+  elf_gate "$SNAP_BIN"
 }
 
 if [ -n "$PREBUILT_BIN" ]; then
