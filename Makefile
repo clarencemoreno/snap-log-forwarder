@@ -62,15 +62,20 @@ vm-provision: vm-wait ## Idempotent staging prerequisites on the VM, then stop t
 # never builds from a branch name or local HEAD.
 SRC_SHA ?= $(shell git rev-parse origin/main)
 
-build-staging: vm-start vm-wait ## Build SRC_SHA on the VM (15-min deadline), verify ELF arch + sha256, then stop the VM
+build-staging: vm-start vm-wait ## Build SRC_SHA on the VM (tests + 15-min deadline), verify ELF, emit manifest, then stop the VM
 	@rc=0; { \
 		echo "build-staging: building merged SHA $(SRC_SHA)" && \
 		git archive --format=tar.gz -o /tmp/snap-src.tar.gz $(SRC_SHA) && \
 		gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
 			/tmp/snap-src.tar.gz deploy/build-staging.sh $(COMPILER_VM):/tmp/ >/dev/null && \
 		gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
-			--tunnel-through-iap --command 'bash /tmp/build-staging.sh /tmp/snap-src.tar.gz'; \
+			--tunnel-through-iap --command "GIT_SHA='$(SRC_SHA)' bash /tmp/build-staging.sh /tmp/snap-src.tar.gz"; \
 	} || rc=$$?; \
+	if [ "$$rc" = 0 ]; then \
+		gcloud compute scp --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) --tunnel-through-iap \
+			$(COMPILER_VM):/var/lib/snap-staging/build/build-manifest.env /tmp/snap-build-manifest.env >/dev/null 2>&1 \
+			&& echo "build-staging: manifest saved to /tmp/snap-build-manifest.env" || rc=1; \
+	fi; \
 	rm -f /tmp/snap-src.tar.gz; \
 	$(MAKE) vm-stop || { echo "build-staging: WARNING vm-stop FAILED — stop the VM manually" >&2; rc=1; }; \
 	exit $$rc
