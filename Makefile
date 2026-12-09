@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-stop
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec vm-status vm-start vm-wait vm-stop
 
 # --- titan-compiler-vm lifecycle (on-demand staging/builder VM) ---
 # The VM runs only as needed: vm-start arms a cloud-side auto-stop
@@ -33,6 +33,16 @@ vm-start: ## Start the VM, wait for RUNNING, arm the cloud auto-stop
 		--format='value(scheduling.terminationTime)' | grep -q . \
 		|| { echo "vm-start: auto-stop time not set/readable" >&2; exit 1; }
 	@echo "vm-start: RUNNING; cloud auto-stop armed (see vm-status)"
+
+vm-wait: ## Block until IAP SSH into the VM answers (bounded 180s)
+	@for i in $$(seq 1 60); do \
+		if gcloud compute ssh $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE) \
+			--tunnel-through-iap --command='true' >/dev/null 2>&1; then \
+			echo "vm-wait: IAP SSH reachable"; exit 0; \
+		fi; \
+		sleep 3; \
+	done; \
+	echo "vm-wait: IAP SSH not reachable after 180s" >&2; exit 1
 
 vm-stop: ## Stop the VM and verify TERMINATED
 	@gcloud compute instances stop $(COMPILER_VM) --project=$(GCP_PROJECT) --zone=$(GCP_ZONE)
