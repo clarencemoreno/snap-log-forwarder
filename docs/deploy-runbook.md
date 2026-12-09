@@ -120,6 +120,35 @@ git -C ~/snap-log-forwarder pull --ff-only origin main
 git log --oneline -1 origin/main     # this SHA is the deploy target
 ```
 
+### Prebuilt target-architecture artifacts (`PREBUILT_BIN`)
+
+The default deploy path builds on the operator machine. For an amd64 runtime
+that produces an unusable arm64 binary, so `deploy.sh` has an opt-in mode that
+uses an artifact built on the target architecture instead (e.g. on
+`titan-compiler-vm`):
+
+1. Build on the builder and emit the trusted manifest **on the builder**:
+   `deploy/make-build-manifest.sh <binary> <full-40-hex-sha> --out manifest.env`
+   (records SHA-256, arch, OS, rustc/cargo versions, builder identity, test
+   summary, elapsed times; refuses to run off Linux x86_64).
+2. Copy the binary and manifest to the operator machine.
+3. Deploy with the manifest pinned:
+   ```bash
+   PREBUILT_BIN=./snap-log-forwarder PREBUILT_MANIFEST=./manifest.env \
+     make deploy-live SHA=<merged-sha> TRADER_HOST=<runtime-vm>
+   ```
+
+Verification before any transfer: the manifest's `GIT_SHA` must equal the
+resolved deploy SHA (and stay on `origin/main`), `ARTIFACT_SHA256` must equal
+the re-hashed artifact, `ARCH`/`OS` must be `x86-64`/`Linux`, and `file(1)`
+must independently report an ELF x86-64 binary. Unknown manifest keys,
+duplicate keys, and symlinked artifact/manifest are refused. The skipped local
+build is disclosed in the deploy log (`PREBUILT_BIN mode: ... SKIPPED`).
+Test evidence for a prebuilt deploy comes from the builder (`cargo test
+--locked -- --test-threads=1` recorded in the manifest's `TESTS` field).
+Harness coverage: T28–T35 (wrong SHA/digest/arch, missing manifest, dry-run
+with zero transport calls, happy path, rollback, ambiguous outcome).
+
 ## 2. Dry run (task 3.1)
 
 ```bash

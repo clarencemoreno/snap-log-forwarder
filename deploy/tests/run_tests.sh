@@ -183,6 +183,13 @@ EOF
 #!/bin/sh
 exec shasum -a 256 "$@"
 EOF
+  # file stub: STUB_FILE_OUT forces the output (the harness cannot easily
+  # produce real ELF binaries on macOS); otherwise delegate to the system file.
+  cat > "$STUB/file" <<'EOF'
+#!/bin/sh
+if [ -n "${STUB_FILE_OUT:-}" ]; then echo "$STUB_FILE_OUT"; exit 0; fi
+exec /usr/bin/file "$@"
+EOF
   # mv stub: strips GNU-only flags the platform mv may lack (-T), and can
   # simulate an interruption exactly at the final atomic replace.
   cat > "$STUB/mv" <<'EOF'
@@ -244,7 +251,31 @@ run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake ru
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
+  PREBUILT_BIN="${PREBUILT_BIN:-}" PREBUILT_MANIFEST="${PREBUILT_MANIFEST:-}" \
   bash "$DEPLOY_DIR/deploy.sh" "$2" ${3:-}
+}
+
+# mk_prebuilt <content> — create a fake prebuilt artifact + a VALID trusted
+# manifest bound to $MERGED_SHA; exports PREBUILT_BIN/PREBUILT_MANIFEST and a
+# STUB_FILE_OUT reporting an ELF x86-64 artifact.
+mk_prebuilt() {
+  printf '%s' "$1" > "$FAKE_ROOT/artifact"
+  PREBUILT_BIN="$FAKE_ROOT/artifact" PREBUILT_MANIFEST="$FAKE_ROOT/manifest"; export PREBUILT_BIN PREBUILT_MANIFEST
+  _sum="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+  cat > "$FAKE_ROOT/manifest" <<EOF
+GIT_SHA=$MERGED_SHA
+ARTIFACT_SHA256=$_sum
+ARCH=x86-64
+OS=Linux
+RUSTC=rustc 1.99.0 (test)
+CARGO=cargo 1.99.0 (test)
+BUILDER=tester@builder
+BUILT_AT=2026-12-09T00:00:00Z
+TESTS=cargo test --locked -- --test-threads=1: 43 passed, 0 failed
+BUILD_ELAPSED_S=110
+TEST_ELAPSED_S=95
+EOF
+  STUB_FILE_OUT="$FAKE_ROOT/artifact: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked"; export STUB_FILE_OUT
 }
 
 echo "== syntax =="
@@ -666,6 +697,134 @@ check "exit code" 0 $RC
 check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check ".prev holds the old build" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
 check "deploy logged OK" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+
+echo "== T28: PREBUILT_BIN with a manifest bound to the wrong SHA is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+sed -i.bak "s|^GIT_SHA=.*|GIT_SHA=0000000000000000000000000000000000000000|" "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 2 $RC
+case "$OUT" in *"does not match the deploy SHA"*) check "names the SHA mismatch" yes yes ;; *) check "names the SHA mismatch" yes no ;; esac
+check "no cargo build in prebuilt mode" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T29: PREBUILT_BIN whose digest does not match the manifest is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+printf 'TAMPERED' >> "$FAKE_ROOT/artifact"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 2 $RC
+case "$OUT" in *"does not match manifest ARTIFACT_SHA256"*) check "names the digest mismatch" yes yes ;; *) check "names the digest mismatch" yes no ;; esac
+check "service never stopped" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T30: PREBUILT_BIN with a non-x86-64 architecture is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+sed -i.bak "s|^ARCH=.*|ARCH=aarch64|" "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "manifest aarch64 refused (exit 2)" 2 $RC
+case "$OUT" in *"ARCH must be x86-64"*) check "names the arch problem" yes yes ;; *) check "names the arch problem" yes no ;; esac
+# Manifest claims x86-64 but the artifact itself is not: the file(1) check must
+# catch it even when the manifest lies.
+mk_prebuilt PREBUILTNEW
+STUB_FILE_OUT="$FAKE_ROOT/artifact: ELF 64-bit LSB pie executable, ARM aarch64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+check "lying manifest + arm64 artifact refused" 2 $?
+mk_prebuilt PREBUILTNEW
+STUB_FILE_OUT="$FAKE_ROOT/artifact: Mach-O 64-bit executable arm64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+check "non-ELF artifact refused" 2 $?
+check "service never stopped across arch refusals" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T31: PREBUILT_BIN without a usable manifest is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+OUT="$(unset PREBUILT_MANIFEST; run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "no manifest env: exit 2" 2 $RC
+case "$OUT" in *"requires PREBUILT_MANIFEST"*) check "names the missing manifest" yes yes ;; *) check "names the missing manifest" yes no ;; esac
+rm -f "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "missing manifest file: exit 2" 2 $RC
+case "$OUT" in *"PREBUILT_MANIFEST not found"*) check "names the missing file" yes yes ;; *) check "names the missing file" yes no ;; esac
+mk_prebuilt PREBUILTNEW
+ln -s "$FAKE_ROOT/artifact" "$FAKE_ROOT/artifact.link"
+OUT="$(PREBUILT_BIN="$FAKE_ROOT/artifact.link" run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "symlinked artifact: exit 2" 2 $RC
+case "$OUT" in *"symlink"*) check "names the symlink refusal" yes yes ;; *) check "names the symlink refusal" yes no ;; esac
+mk_prebuilt PREBUILTNEW
+echo 'EVIL=1' >> "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "unknown manifest key refused (exit 2)" 2 $RC
+case "$OUT" in *"not allowed"*) check "names the unknown key" yes yes ;; *) check "names the unknown key" yes no ;; esac
+check "service never stopped on manifest refusals" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T32: PREBUILT_BIN dry-run verifies without any SSH/transport call =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
+  run_deploy '' "$MERGED_SHA" --dry-run >/dev/null 2>&1
+RC=$?
+check "dry-run exit code" 0 $RC
+check "dry-run made zero gcloud/IAP calls" 0 "$(cat "$FAKE_ROOT/gcloud_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run staged nothing" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run left the service running" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T33: PREBUILT_BIN happy path transfers the verified artifact =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is the prebuilt artifact" PREBUILTNEW "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
+check "local build skipped" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+case "$OUT" in *"local build and tests SKIPPED"*) check "skip disclosed in output" yes yes ;; *) check "skip disclosed in output" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"PREBUILT_BIN mode"*"rollback=none"*) check "audit records prebuilt mode + rollback=none" yes yes ;; *) check "audit records prebuilt mode + rollback=none" yes no ;; esac
+
+echo "== T34: PREBUILT_BIN health-check failure rolls back to the previous binary =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/health_fail"
+mk_prebuilt PREBUILTNEW
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service running after rollback" running "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T35: PREBUILT_BIN ambiguous installer outcome retains staging, audits unknown =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+OUT="$(STUB_CRASH_INSTALL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "audited rollback=unknown" 1 "$(grep -c 'stage=install.*rollback=unknown' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "staging retained for inspection" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

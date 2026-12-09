@@ -19,7 +19,7 @@ test-deploy-integration:
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/tests/run_tests.sh deploy/tests/integration.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/tests/run_tests.sh deploy/tests/integration.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done

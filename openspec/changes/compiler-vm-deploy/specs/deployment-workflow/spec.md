@@ -12,6 +12,10 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 - **WHEN** the requested SHA is not an ancestor of `origin/main`
 - **THEN** `deploy.sh` refuses to build or deploy and reports why
 
+#### Scenario: Prebuilt target-architecture artifact requires a trusted manifest
+- **WHEN** an operator deploys with `PREBUILT_BIN` set (opt-in mode that skips the local build and test run)
+- **THEN** `deploy.sh` SHALL require a manifest binding the full merged SHA to the full artifact SHA-256 and the Linux x86-64 architecture, re-hash the artifact itself, and verify with `file(1)` that it is an ELF x86-64 binary, refusing any mismatch (unknown manifest keys, duplicates, symlinks, wrong SHA, wrong digest, wrong architecture) before any transfer occurs; the skipped local build is disclosed in the deploy log
+
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time
 - **THEN** each uses a unique per-run staging directory, and the installer acquires one `flock` **in-process** (an fd held by the installer shell — no re-exec, no sentinel variable) in a fixed, administrator-owned lock directory keyed by the SHA-256 of the **canonicalized** live path, holding it through validation, preparation, swap, health check, and rollback — so artifacts and audit entries never cross SHAs even when the two deploys were configured with different staging roots or spelled `INSTALL_DIR` differently, while deploys to different targets never contend
