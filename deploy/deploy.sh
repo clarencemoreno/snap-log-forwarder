@@ -120,14 +120,28 @@ log "SHA $SHA verified on origin/main"
 # PREBUILT_BIN is opt-in for target-architecture builds (e.g. an amd64 builder
 # feeding an amd64 runtime). The artifact must be bound by a trusted manifest
 # to the exact merged SHA, its SHA-256, and the Linux x86-64 architecture;
-# the manifest alone is not trusted — the artifact itself is re-hashed and
-# re-checked with file(1) before anything is transferred.
+# the manifest alone is not trusted — a private snapshot of the artifact is
+# taken FIRST (umask 077, mktemp -d), the snapshot's own bytes are hashed and
+# checked with file(1) (-b: content only, never the filename, so a file named
+# "...ELF x86-64..." cannot fool the check), and the verified immutable
+# snapshot copy is what gets uploaded — the original path is never reopened
+# after the snapshot (no TOCTOU window).
 verify_prebuilt() {
   [ -n "$PREBUILT_MANIFEST" ] || die "PREBUILT_BIN requires PREBUILT_MANIFEST (trusted build manifest)"
   [ -f "$PREBUILT_BIN" ] || die "PREBUILT_BIN not found: $PREBUILT_BIN"
   [ -L "$PREBUILT_BIN" ] && die "PREBUILT_BIN is a symlink; refusing"
   [ -f "$PREBUILT_MANIFEST" ] || die "PREBUILT_MANIFEST not found: $PREBUILT_MANIFEST"
   [ -L "$PREBUILT_MANIFEST" ] && die "PREBUILT_MANIFEST is a symlink; refusing"
+
+  # Private snapshot: validate and upload EXACTLY these bytes.
+  SNAP_OLD_UMASK="$(umask)"; umask 077
+  SNAP_DIR="$(mktemp -d)"
+  cp "$PREBUILT_BIN" "$SNAP_DIR/$BINARY_NAME"
+  cp "$PREBUILT_MANIFEST" "$SNAP_DIR/manifest.env"
+  umask "$SNAP_OLD_UMASK"
+  SNAP_BIN="$SNAP_DIR/$BINARY_NAME"
+  SNAP_MANIFEST="$SNAP_DIR/manifest.env"
+  trap 'rm -rf "$SNAP_DIR"' EXIT
 
   m_sha=""; m_sum=""; m_arch=""; m_os=""
   PREV_SHA=""; PREV_SUM=""; PREV_ARCH=""; PREV_OS=""
@@ -140,7 +154,7 @@ verify_prebuilt() {
       RUSTC=*|CARGO=*|BUILDER=*|BUILT_AT=*|TESTS=*|BUILD_ELAPSED_S=*|TEST_ELAPSED_S=*) : ;;
       *) die "manifest line not allowed in a trusted manifest: $line" ;;
     esac
-  done < "$PREBUILT_MANIFEST"
+  done < "$SNAP_MANIFEST"
 
   [ -n "$m_sha" ] || die "manifest is missing GIT_SHA"
   printf '%s' "$m_sha" | grep -Eq '^[0-9a-f]{40}$' || die "manifest GIT_SHA is not a full 40-hex commit SHA"
@@ -151,16 +165,18 @@ verify_prebuilt() {
   [ "$m_arch" = "x86-64" ] || die "manifest ARCH must be x86-64 (got '$m_arch')"
   [ "$m_os" = "Linux" ] || die "manifest OS must be Linux (got '$m_os')"
 
-  SUM="$(sha256_file "$PREBUILT_BIN")"
+  SUM="$(sha256_file "$SNAP_BIN")"
   [ "$SUM" = "$m_sum" ] || die "artifact sha256 ($SUM) does not match manifest ARTIFACT_SHA256 ($m_sum)"
-  FILE_OUT="$(file "$PREBUILT_BIN")"
-  case "$FILE_OUT" in *ELF*) ;; *) die "PREBUILT_BIN is not an ELF binary: $FILE_OUT" ;; esac
+  # -b reports the CONTENT only; a filename containing "ELF x86-64" cannot
+  # satisfy this check. Require a genuine ELF64 x86-64 executable.
+  FILE_OUT="$(LC_ALL=C file -b -- "$SNAP_BIN")"
+  case "$FILE_OUT" in "ELF 64-bit"*) ;; *) die "PREBUILT_BIN is not an ELF 64-bit binary: $FILE_OUT" ;; esac
   case "$FILE_OUT" in *x86-64*) ;; *) die "PREBUILT_BIN architecture is not x86-64: $FILE_OUT" ;; esac
 }
 
 if [ -n "$PREBUILT_BIN" ]; then
   verify_prebuilt
-  BIN="$PREBUILT_BIN"
+  BIN="$SNAP_BIN"
   log "PREBUILT_BIN mode: local build and tests SKIPPED; artifact=$PREBUILT_BIN manifest=$PREBUILT_MANIFEST sha256=$SUM"
 else
   # ---- clean build from an archive of the SHA (working tree untouched) ----

@@ -14,7 +14,11 @@ Deployment to runtime VMs SHALL originate from the operator's build machine via 
 
 #### Scenario: Prebuilt target-architecture artifact requires a trusted manifest
 - **WHEN** an operator deploys with `PREBUILT_BIN` set (opt-in mode that skips the local build and test run)
-- **THEN** `deploy.sh` SHALL require a manifest binding the full merged SHA to the full artifact SHA-256 and the Linux x86-64 architecture, re-hash the artifact itself, and verify with `file(1)` that it is an ELF x86-64 binary, refusing any mismatch (unknown manifest keys, duplicates, symlinks, wrong SHA, wrong digest, wrong architecture) before any transfer occurs; the skipped local build is disclosed in the deploy log
+- **THEN** `deploy.sh` SHALL require a manifest binding the full merged SHA to the full artifact SHA-256 and the Linux x86-64 architecture, refusing any mismatch (unknown manifest keys, duplicates, symlinks, wrong SHA, wrong digest, wrong architecture) before any transfer occurs; the skipped local build is disclosed in the deploy log
+
+#### Scenario: Prebuilt artifact is validated as an immutable snapshot
+- **WHEN** `deploy.sh` validates a `PREBUILT_BIN` artifact for transfer
+- **THEN** it SHALL first copy the artifact and manifest into a private `mktemp -d` snapshot (umask 077), validate the snapshot's OWN bytes (SHA-256 against the manifest, and `file -b` — content only, so a filename cannot spoof it — must report an ELF 64-bit x86-64 binary), upload that same immutable snapshot copy, and never reopen the original path afterwards; the snapshot is removed by an EXIT trap after the outcome is known
 
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time

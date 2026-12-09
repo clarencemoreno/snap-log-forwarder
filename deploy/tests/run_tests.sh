@@ -38,6 +38,13 @@ for a in "$@"; do
   if [ -z "$SRC" ]; then SRC="$a"; else DST="$a"; fi
 done
 case "$DST" in *:*) REMOTE="${DST#*:}" ;; *) REMOTE="$DST" ;; esac
+# TOCTOU proof: STUB_TAMPER_ORIGINAL=1 overwrites the ORIGINAL prebuilt
+# artifact after deploy.sh snapshotted it but before/at transfer time. A
+# deploy that reopens the original path uploads tampered bytes; one that
+# uploads its verified snapshot is unaffected.
+if [ "${STUB_TAMPER_ORIGINAL:-}" = 1 ] && [ "${REMOTE##*/}" = snap-log-forwarder.new ] && [ -n "${PREBUILT_BIN:-}" ]; then
+  printf 'TAMPERED-AFTER-SNAPSHOT' > "$PREBUILT_BIN"
+fi
 mkdir -p "$(dirname "$REMOTE")"
 cp "$SRC" "$REMOTE"
 # Fault injection: STUB_CRASH_INSTALL=1 turns the copied install.sh into one
@@ -251,6 +258,7 @@ run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake ru
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
+  STUB_TAMPER_ORIGINAL="${STUB_TAMPER_ORIGINAL:-}" \
   PREBUILT_BIN="${PREBUILT_BIN:-}" PREBUILT_MANIFEST="${PREBUILT_MANIFEST:-}" \
   bash "$DEPLOY_DIR/deploy.sh" "$2" ${3:-}
 }
@@ -275,7 +283,8 @@ TESTS=cargo test --locked -- --test-threads=1: 43 passed, 0 failed
 BUILD_ELAPSED_S=110
 TEST_ELAPSED_S=95
 EOF
-  STUB_FILE_OUT="$FAKE_ROOT/artifact: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked"; export STUB_FILE_OUT
+  # file(1) stub output format matches `file -b` (content only, no filename).
+  STUB_FILE_OUT="ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked"; export STUB_FILE_OUT
 }
 
 echo "== syntax =="
@@ -738,11 +747,21 @@ case "$OUT" in *"ARCH must be x86-64"*) check "names the arch problem" yes yes ;
 # Manifest claims x86-64 but the artifact itself is not: the file(1) check must
 # catch it even when the manifest lies.
 mk_prebuilt PREBUILTNEW
-STUB_FILE_OUT="$FAKE_ROOT/artifact: ELF 64-bit LSB pie executable, ARM aarch64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
-check "lying manifest + arm64 artifact refused" 2 $?
+STUB_FILE_OUT="ELF 64-bit LSB pie executable, ARM aarch64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+check "lying manifest + arm64 ELF refused" 2 $?
 mk_prebuilt PREBUILTNEW
-STUB_FILE_OUT="$FAKE_ROOT/artifact: Mach-O 64-bit executable arm64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+STUB_FILE_OUT="Mach-O 64-bit executable arm64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
 check "non-ELF artifact refused" 2 $?
+# Real file(1), no stub: a TEXT file whose NAME contains "ELF x86-64" must be
+# refused — file -b reports content, so the filename cannot spoof the check.
+# The digest is rebound to the spoof file so the arch check is what fires.
+mk_prebuilt PREBUILTNEW
+printf 'this is definitely not an ELF binary' > "$FAKE_ROOT/ELF-x86-64-spoof"
+_spoof_sum="$(shasum -a 256 "$FAKE_ROOT/ELF-x86-64-spoof" | awk '{print $1}')"
+sed -i.bak "s|^ARTIFACT_SHA256=.*|ARTIFACT_SHA256=$_spoof_sum|" "$FAKE_ROOT/manifest"
+OUT="$(PREBUILT_BIN="$FAKE_ROOT/ELF-x86-64-spoof"; unset STUB_FILE_OUT; run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "filename spoof (text file, real file(1)) refused" 2 $RC
+case "$OUT" in *"not an ELF 64-bit"*) check "names the ELF problem" yes yes ;; *) check "names the ELF problem" yes no ;; esac
 check "service never stopped across arch refusals" running "$(cat "$FAKE_ROOT/svc_state")"
 
 echo "== T31: PREBUILT_BIN without a usable manifest is refused =="
@@ -811,6 +830,18 @@ check "exit code" 1 $RC
 check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "service running after rollback" running "$(cat "$FAKE_ROOT/svc_state")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T36: replacing the original artifact after snapshotting cannot affect the transfer =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt PREBUILTNEW
+OUT="$(STUB_TAMPER_ORIGINAL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is the SNAPSHOT content, not the tampered original" PREBUILTNEW "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "original artifact was actually tampered mid-run" TAMPERED-AFTER-SNAPSHOT "$(cat "$FAKE_ROOT/artifact")"
+check "no false success (audit rollback=none)" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
 
 echo "== T35: PREBUILT_BIN ambiguous installer outcome retains staging, audits unknown =="
 setup

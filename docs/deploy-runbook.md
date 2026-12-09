@@ -138,16 +138,21 @@ uses an artifact built on the target architecture instead (e.g. on
      make deploy-live SHA=<merged-sha> TRADER_HOST=<runtime-vm>
    ```
 
-Verification before any transfer: the manifest's `GIT_SHA` must equal the
-resolved deploy SHA (and stay on `origin/main`), `ARTIFACT_SHA256` must equal
-the re-hashed artifact, `ARCH`/`OS` must be `x86-64`/`Linux`, and `file(1)`
-must independently report an ELF x86-64 binary. Unknown manifest keys,
-duplicate keys, and symlinked artifact/manifest are refused. The skipped local
-build is disclosed in the deploy log (`PREBUILT_BIN mode: ... SKIPPED`).
-Test evidence for a prebuilt deploy comes from the builder (`cargo test
---locked -- --test-threads=1` recorded in the manifest's `TESTS` field).
-Harness coverage: T28–T35 (wrong SHA/digest/arch, missing manifest, dry-run
-with zero transport calls, happy path, rollback, ambiguous outcome).
+Verification before any transfer: the artifact and manifest are first copied
+into a **private snapshot** (`umask 077`, `mktemp -d`), and only the snapshot
+is validated and uploaded — the original path is never reopened afterwards, so
+replacing it mid-run cannot affect the transfer. The manifest's `GIT_SHA` must
+equal the resolved deploy SHA (and stay on `origin/main`), `ARTIFACT_SHA256`
+must equal the snapshot's SHA-256, `ARCH`/`OS` must be `x86-64`/`Linux`, and
+`file -b` (content only — a filename cannot spoof it) must report an ELF
+64-bit x86-64 binary. Unknown manifest keys, duplicate keys, and symlinked
+artifact/manifest are refused. The skipped local build is disclosed in the
+deploy log (`PREBUILT_BIN mode: ... SKIPPED`). Test evidence for a prebuilt
+deploy comes from the builder (`cargo test --locked -- --test-threads=1`
+recorded in the manifest's `TESTS` field).
+Harness coverage: T28–T36 (wrong SHA/digest/arch, missing manifest, filename
+spoof against the real `file(1)`, dry-run with zero transport calls, happy
+path, TOCTOU tamper-after-snapshot, rollback, ambiguous outcome).
 
 ## 2. Dry run (task 3.1)
 
