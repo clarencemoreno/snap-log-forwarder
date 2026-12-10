@@ -1,35 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: Staging Omits Legacy HTTP Sink Credentials
-
-The staging provisioner SHALL NOT create legacy `CLOUD_LOG_API_URL` or
-`CLOUD_LOG_API_KEY` settings, nor legacy watch-file settings that
-`SINK_PROVIDER=gcp` ignores. The EnvironmentFile skeleton SHALL carry the
-staging GCP sink contract in full: `SINK_PROVIDER=gcp`, `SOURCE_PATHS`,
-`GCL_PROJECT_ID`, `GCL_LOG_NAME`, `CHECKPOINT_PATH`, and
-`STARTUP_POLICY=backfill`. Authentication uses the VM instance identity via
-the metadata server, so no secret is stored in the file.
-
-#### Scenario: Provision staging environment file
-- **WHEN** `provision.sh` creates the staging EnvironmentFile
-- **THEN** it contains no legacy HTTP API URL or API key entries and does not
-  instruct the operator to supply them
-- **AND** its next-step message requests GCP Logging and JSONL source
-  configuration
-
-#### Scenario: Skeleton carries the staging GCP sink contract
-- **WHEN** `provision.sh` creates the staging EnvironmentFile
-- **THEN** it sets `SINK_PROVIDER=gcp`, `SOURCE_PATHS` to the staging
-  incoming JSONL path, `GCL_PROJECT_ID`, `GCL_LOG_NAME` to the staging log
-  name, `CHECKPOINT_PATH` inside the staging state directory, and
-  `STARTUP_POLICY=backfill`
-- **AND** the JSONL source file itself need not exist for a valid
-  configured service (a missing source is tolerated until it appears)
-- **AND** the service is not started by provisioning
-
 ### Requirement: Compiler-VM Deploy Path
 
-Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, using internal VPC SSH only. No component hosted by a third-party CI service SHALL hold credentials capable of reaching the runtime VMs while GitHub Actions deployment is deferred.
+Deployment to runtime VMs SHALL originate from the operator's build machine via `deploy.sh`, using one of two sanctioned routes: internal VPC SSH, or an Identity-Aware Proxy tunnel invoked by the `gcloud` CLI with the exact project, zone, and instance name and `--tunnel-through-iap` (no other IAP aliases or wildcard project resolution). No component hosted by a third-party CI service SHALL hold credentials capable of reaching the runtime VMs while GitHub Actions deployment is deferred.
 
 #### Scenario: Deploy from merged SHA
 - **WHEN** an operator runs `deploy.sh <sha>` for a SHA merged to `main`
@@ -39,13 +12,71 @@ Deployment to runtime VMs SHALL originate from the compiler VM via `deploy.sh`, 
 - **WHEN** the requested SHA is not an ancestor of `origin/main`
 - **THEN** `deploy.sh` refuses to build or deploy and reports why
 
+#### Scenario: Prebuilt target-architecture artifact requires a trusted manifest
+- **WHEN** an operator deploys with `PREBUILT_BIN` set (opt-in mode that skips the local build and test run)
+- **THEN** `deploy.sh` SHALL require a manifest binding the full merged SHA to the full artifact SHA-256 and the Linux x86-64 architecture, refusing any mismatch (unknown manifest keys, duplicates, symlinks, wrong SHA, wrong digest, wrong architecture) before any transfer occurs; the skipped local build is disclosed in the deploy log
+
+#### Scenario: Prebuilt artifact is validated as an immutable snapshot
+- **WHEN** `deploy.sh` validates a `PREBUILT_BIN` artifact for transfer
+- **THEN** it SHALL first copy the artifact and manifest into a private `mktemp -d` snapshot (umask 077), validate the snapshot's OWN bytes (SHA-256 against the manifest, `file -b` content check, and an ELF header type gate that parses the header bytes directly — accepting only ELF64 x86-64 `ET_EXEC`, or `ET_DYN` with a `PT_INTERP` program header (PIE executable), and rejecting `ET_REL` objects and interpreter-less shared objects), upload that same immutable snapshot copy, and never reopen the original path afterwards; the snapshot is removed by an EXIT trap after the outcome is known
+
 #### Scenario: Concurrent deploys do not cross artifacts
 - **WHEN** two deploys run overlapping in time
-- **THEN** each uses a unique per-run staging directory and installation is serialized by a lock on the runtime VM, so artifacts and audit entries never cross SHAs
+- **THEN** each uses a unique per-run staging directory, and the installer acquires one `flock` **in-process** (an fd held by the installer shell — no re-exec, no sentinel variable) in a fixed, administrator-owned lock directory keyed by the SHA-256 of the **canonicalized** live path, holding it through validation, preparation, swap, health check, and rollback — so artifacts and audit entries never cross SHAs even when the two deploys were configured with different staging roots or spelled `INSTALL_DIR` differently, while deploys to different targets never contend
+
+#### Scenario: Lock redirection is rejected, not inherited
+- **WHEN** `SNAP_DEPLOY_LOCK_DIR`, `SNAP_DEPLOY_LOCKED`, or `SNAP_DEPLOY_TEST_MODE` is present in the installer's environment
+- **THEN** the installer refuses before touching anything (no marker beyond `rollback=none`, service untouched): the lock is fixed at `/run/lock/snap-deploy` and cannot be redirected or bypassed by inheritance; tests exercise the lock through a patched copy of the script, never through the environment
+
+#### Scenario: Success requires a confirmed marker
+- **WHEN** the installer exits zero but prints no valid `INSTALL_RESULT` marker
+- **THEN** `deploy.sh` does not claim success: it audits `FAILED stage=install ... rollback=unknown`, exits non-zero, and retains the per-run staging directory
+
+#### Scenario: Lock refusal is a confirmed no-op; ambiguous outcomes are not
+- **WHEN** a deploy is refused because another deploy holds the lock
+- **THEN** the installer emits its result marker with `rollback=none` (nothing was attempted), the deploy audits `stage=install ... rollback=none`, and staging is cleaned
+- **WHEN** the install outcome is unclear — the installer crashed, was killed, or the connection dropped before printing a result marker
+- **THEN** `deploy.log` records `rollback=unknown`, no success is ever claimed, and the per-run staging directory is **retained** on the runtime VM for manual inspection instead of being deleted
 
 #### Scenario: Transfer failure is recorded
 - **WHEN** a transfer or lock-acquisition step fails
 - **THEN** `deploy.log` records the failure with the failing stage, SHA, and checksum
+
+#### Scenario: IAP-tunneled runtime VM is a first-class target
+- **WHEN** `SSH_TRANSPORT=gcp_iap` is set, `TRADER_HOST` is a GCE instance name, and `GCP_PROJECT`/`GCP_ZONE` are provided
+- **THEN** all transfers and remote commands go through `gcloud compute ssh`/`scp` with `--tunnel-through-iap`, never plain OpenSSH
+
+#### Scenario: IAP transport without project or zone refuses to run
+- **WHEN** `SSH_TRANSPORT=gcp_iap` is set but `GCP_PROJECT` or `GCP_ZONE` is missing
+- **THEN** the deploy exits with a usage error before building or transferring anything
+
+#### Scenario: Install target must match the unit's ExecStart
+- **WHEN** the runtime VM unit's `ExecStart` path differs from the configured install target
+- **THEN** the installer fails with an explicit mismatch error **before** stopping the service or swapping any file
+
+#### Scenario: Privileged install operations are narrowly scoped
+- **WHEN** `REMOTE_SUDO` is configured for a runtime VM whose install directory and service management require root
+- **THEN** only operations inside the install directory (prepared-file creation, copy, chmod, backup and swap renames) and systemctl state changes use the sudo prefix; staging writes and status queries run unprivileged
+
+#### Scenario: Prepared binary fails before the service is stopped
+- **WHEN** the new binary cannot be prepared inside `INSTALL_DIR` (e.g. a root-owned destination the deploy user cannot write)
+- **THEN** `install.sh` fails before stopping the service or swapping anything, leaving the running service untouched, and no prepared temp file is left behind
+
+#### Scenario: Staging is user-writable
+- **WHEN** `deploy.sh` transfers artifacts to the runtime VM
+- **THEN** a private per-run staging directory is created under the configured `REMOTE_STAGING_ROOT` (default `/tmp/snap-deploy-staging`) with `umask 077` and a unique `mktemp` name, never under the possibly root-owned `INSTALL_DIR`; the staging root is removed and per-run directories are cleaned up after install
+
+#### Scenario: Unsafe staging base is refused
+- **WHEN** `REMOTE_STAGING_ROOT` is a symlink or is not owned by the deploy user
+- **THEN** `deploy.sh` refuses to transfer anything, records a transfer-stage failure, and leaves the runtime service untouched
+
+#### Scenario: Staging permissions are enforced, not best-effort
+- **WHEN** the staging root cannot be chmod'ed to `0700`, or its mode is not exactly `700` after the chmod
+- **THEN** `deploy.sh` aborts with a transfer-stage failure before any artifact is transferred, leaving the runtime service untouched
+
+#### Scenario: Invalid SSH_TRANSPORT is rejected up front
+- **WHEN** `SSH_TRANSPORT` is neither `ssh` nor `gcp_iap`
+- **THEN** `deploy.sh` exits with a usage error before running Cargo, building, or invoking any transport, in both dry-run and live modes
 
 ### Requirement: Checksum-Verified Atomic Swap with Rollback
 
@@ -72,8 +103,14 @@ The runtime VM SHALL verify the binary checksum before installation, install via
 - **THEN** the failed new process is stopped and confirmed `inactive` before the restore, and the service is restarted only if it was running before the deploy
 
 #### Scenario: Swap preparation failures are audited
-- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary to `.prev` fails
+- **WHEN** staging the new binary (`cp`/`chmod`) or backing up the live binary via hard link fails
 - **THEN** the failure is routed through rollback and recorded in `deploy.log` with its rollback status, rather than aborting silently
+
+#### Scenario: Interruption never removes the live binary
+- **WHEN** installation is interrupted anywhere at or after the backup step — including just before the final rename
+- **THEN** the backup is made by hard link (renamed into `.prev` while `$LIVE` stays in place) and the live binary is replaced with a single atomic `mv -T`, so `$LIVE` always exists and is executable, and the rollback target is a hard link to the previous inode that survives independently of `$LIVE`
+- **WHEN** a previous interrupted run left `.prev` sharing the live inode (killed between backup and rename)
+- **THEN** the next run clears the stale backup before moving the new one into place — GNU `mv` refuses same-file moves — and the deploy still completes with `.prev` holding the previous build
 
 ### Requirement: Drain Signal Compatibility
 
@@ -106,3 +143,38 @@ Each deployment SHALL append SHA, timestamp, operator, checksums, health-check r
 #### Scenario: Audit trail for a deploy
 - **WHEN** a deploy completes or fails
 - **THEN** `deploy.log` contains one entry recording the full outcome, including the rollback status parsed from the installer's single `INSTALL_RESULT rollback=<restored|failed|first_install_stopped|none>` marker (`rollback=unknown` when no trustworthy result is available), sufficient to reconstruct what shipped when
+
+### Requirement: Staging EnvironmentFile Carries the GCP Sink Contract
+
+The staging provisioner SHALL NOT write legacy `CLOUD_LOG_API_URL`,
+`CLOUD_LOG_API_KEY`, or legacy watch-file settings, which the
+`SINK_PROVIDER=gcp` path ignores. A newly created EnvironmentFile SHALL
+carry the full GCP sink contract — `SINK_PROVIDER=gcp`, `SOURCE_PATHS`,
+`GCL_PROJECT_ID`, `GCL_LOG_NAME`, `CHECKPOINT_PATH`, and
+`STARTUP_POLICY=backfill` — authenticated by the VM instance identity via the
+metadata server, so the file holds no secret.
+
+#### Scenario: Explicit project id is required before any mutation
+
+- **WHEN** provisioning runs without an explicit, valid `GCL_PROJECT_ID`
+- **THEN** it fails before creating or modifying anything (no directories,
+  lock dir, EnvironmentFile, or unit is touched)
+
+#### Scenario: New EnvironmentFile is published atomically
+
+- **WHEN** the EnvironmentFile does not exist
+- **THEN** the provisioner writes a root-owned `0600` temp file beside the
+  destination, validates the six contract settings in it, and publishes it by
+  atomic rename without ever replacing an existing file
+- **AND** the JSONL source file need not exist for a valid configured service
+  (a missing source is tolerated until it appears)
+- **AND** provisioning never starts or enables the service
+
+#### Scenario: Existing EnvironmentFile is parsed as data, never sourced
+
+- **WHEN** the EnvironmentFile already exists
+- **THEN** the provisioner parses its assignments as data (never sourcing the
+  file), requires all six staging settings, and rejects legacy sink keys
+- **AND** on mismatch it lists only the key names needing repair, without
+  printing values, and leaves the file and all services untouched
+- **AND** a conforming existing file is left untouched (idempotent re-run)
