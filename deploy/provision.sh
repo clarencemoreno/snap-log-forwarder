@@ -46,6 +46,48 @@ esac
 [ "$(printf '%s' "$GCL_PROJECT_ID" | wc -c | tr -d ' ')" -ge 6 ] \
   || fail "GCL_PROJECT_ID is too short to be a real project id"
 
+# 0b. Validate an EXISTING EnvironmentFile as data BEFORE any directory or
+#     service mutation. Duplicate/conflicting assignments, missing settings,
+#     legacy sink keys, a non-gcp SINK_PROVIDER, or a project id that differs
+#     from the requested one are all rejected. Only key NAMES needing repair
+#     are printed (never values); the file is never sourced or modified.
+STAGE_KEYS="SINK_PROVIDER SOURCE_PATHS GCL_PROJECT_ID GCL_LOG_NAME CHECKPOINT_PATH STARTUP_POLICY"
+LEGACY_KEYS="CLOUD_LOG_API_URL CLOUD_LOG_API_KEY WATCH_FILE_PATH RUST_LOG_JSON_PATH"
+
+validate_env_file() { # $1 = path; parses as data, prints key names only
+  f="$1"; missing=""; legacy=""; dup=""; badval=""; n=""; existing_proj=""
+  for k in $STAGE_KEYS; do
+    if ! grep -q "^${k}=." "$f"; then missing="$missing $k"; fi
+    n=$(grep -c "^${k}=" "$f" 2>/dev/null || true)
+    if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
+  done
+  for k in $LEGACY_KEYS; do
+    if grep -q "^${k}=" "$f"; then legacy="$legacy $k"; fi
+    n=$(grep -c "^${k}=" "$f" 2>/dev/null || true)
+    if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
+  done
+  if ! grep -q '^SINK_PROVIDER=gcp$' "$f"; then badval="$badval SINK_PROVIDER"; fi
+  existing_proj=$(grep "^GCL_PROJECT_ID=" "$f" | head -1 | cut -d= -f2- || true)
+  if [ -n "$existing_proj" ] && [ "$existing_proj" != "$GCL_PROJECT_ID" ]; then
+    badval="$badval GCL_PROJECT_ID"
+  fi
+  [ -z "$missing$legacy$dup$badval" ] && return 0
+  [ -n "$missing" ] && say "missing:${missing}" >&2
+  [ -n "$legacy" ]  && say "legacy keys present:${legacy}" >&2
+  [ -n "$dup" ]     && say "duplicate/conflicting:${dup}" >&2
+  [ -n "$badval" ]  && say "wrong or conflicting values:${badval}" >&2
+  return 1
+}
+
+ENV_EXISTS=0
+if [ -e "$ENV_FILE" ]; then
+  ENV_EXISTS=1
+  if ! validate_env_file "$ENV_FILE"; then
+    fail "env file $ENV_FILE needs repair (key names above; values not printed) — file and services untouched"
+  fi
+  say "env file $ENV_FILE already present and conforms to the contract (left untouched)"
+fi
+
 # 1. Rust toolchain — only when missing.
 if command -v cargo >/dev/null 2>&1; then
   say "cargo already present: $(cargo --version 2>/dev/null || true)"
@@ -69,21 +111,20 @@ $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 0755 "$STATE_DIR"
 $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 0755 "$STATE_DIR/incoming"
 
 # 4. EnvironmentFile — GCP sink contract; created once, never overwritten.
-#    A new file is written to a root-owned 0600 temp file BESIDE the
-#    destination, validated, then published by atomic rename — never
-#    replacing an existing file. An existing file is parsed as DATA (grep on
-#    KEY= lines; it is never sourced/executed), must contain all six staging
-#    settings, and must contain no legacy sink keys. On mismatch only the key
-#    NAMES needing repair are printed (never values); the file and services
-#    are untouched.
-STAGE_KEYS="SINK_PROVIDER SOURCE_PATHS GCL_PROJECT_ID GCL_LOG_NAME CHECKPOINT_PATH STARTUP_POLICY"
-LEGACY_KEYS="CLOUD_LOG_API_URL CLOUD_LOG_API_KEY WATCH_FILE_PATH RUST_LOG_JSON_PATH"
+#    All I/O on the destination path is PRIVILEGED: the temp file is created
+#    root-owned 0600 by the sudo'd writer (umask 077), validated through a
+#    privileged read, and published with a same-directory hard link (`ln`
+#    fails with EEXIST when the destination already exists — an atomic
+#    no-replace primitive, so a check-then-mv race cannot replace a
+#    concurrent writer). The file is never sourced; validation parses
+#    assignments as data.
 ENV_TMP=""
-trap '[ -n "$ENV_TMP" ] && rm -f "$ENV_TMP" 2>/dev/null || true' EXIT
+trap '[ -n "$ENV_TMP" ] && $SUDO rm -f "$ENV_TMP" 2>/dev/null || true' EXIT
 
-if [ ! -e "$ENV_FILE" ]; then
+if [ "$ENV_EXISTS" = 0 ]; then
+  [ -d "$(dirname "$ENV_FILE")" ] || fail "destination directory $(dirname "$ENV_FILE") does not exist"
   ENV_TMP="${ENV_FILE}.tmp.$$"
-  cat > "$ENV_TMP" <<EOF
+  cat <<EOF | $SUDO sh -c 'umask 077; exec cat > "$1"' sh "$ENV_TMP"
 # ${SERVICE_NAME} staging configuration (provisioned skeleton).
 # GCP sink contract — authenticates via the GCE metadata server (instance
 # identity). Do not add CLOUD_LOG_API_URL, CLOUD_LOG_API_KEY, or any secret.
@@ -94,34 +135,18 @@ GCL_LOG_NAME=${SERVICE_NAME}
 CHECKPOINT_PATH=${STATE_DIR}/checkpoints.json
 STARTUP_POLICY=backfill
 EOF
-  $SUDO chown root:root "$ENV_TMP"
-  $SUDO chmod 0600 "$ENV_TMP"
-  # Validate the six contract settings in the temp file before publishing.
+  # Validate through a privileged read (the temp is root-owned 0600).
   for k in $STAGE_KEYS; do
-    grep -q "^${k}=." "$ENV_TMP" || { rm -f "$ENV_TMP"; ENV_TMP=""; fail "internal: temp env file lacks ${k}"; }
+    $SUDO grep -q "^${k}=." "$ENV_TMP" || { $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""; fail "internal: temp env file lacks ${k}"; }
   done
-  grep -q '^SINK_PROVIDER=gcp$' "$ENV_TMP" || { rm -f "$ENV_TMP"; ENV_TMP=""; fail "internal: temp env file SINK_PROVIDER is not gcp"; }
-  # Publish atomically; refuse to replace anything that appeared meanwhile.
-  [ ! -e "$ENV_FILE" ] || { rm -f "$ENV_TMP"; ENV_TMP=""; fail "$ENV_FILE appeared during provisioning — not replacing it"; }
-  $SUDO mv "$ENV_TMP" "$ENV_FILE"
-  ENV_TMP=""
-  say "created env file $ENV_FILE (GCP sink contract; source file created on first write)"
-else
-  missing=""; legacy=""; badval=""
-  for k in $STAGE_KEYS; do
-    if ! grep -q "^${k}=." "$ENV_FILE"; then missing="$missing $k"; fi
-  done
-  for k in $LEGACY_KEYS; do
-    if grep -q "^${k}=" "$ENV_FILE"; then legacy="$legacy $k"; fi
-  done
-  if ! grep -q '^SINK_PROVIDER=gcp$' "$ENV_FILE"; then badval="$badval SINK_PROVIDER"; fi
-  if [ -n "$missing$legacy$badval" ]; then
-    say "env file $ENV_FILE needs repair — missing:${missing:- none}" >&2
-    say "legacy keys present:${legacy:- none}" >&2
-    say "wrong values:${badval:- none}" >&2
-    fail "env file preserved untouched; repair the listed keys (values are not printed), then re-run"
+  $SUDO grep -q '^SINK_PROVIDER=gcp$' "$ENV_TMP" || { $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""; fail "internal: temp env file SINK_PROVIDER is not gcp"; }
+  # Publish atomically WITHOUT replacing: ln fails if the destination exists.
+  if ! $SUDO ln "$ENV_TMP" "$ENV_FILE" 2>/dev/null; then
+    $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+    fail "concurrent writer published $ENV_FILE first — not replacing it; re-run to validate the existing file"
   fi
-  say "env file already present and conforms to the contract (left untouched)"
+  $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+  say "created env file $ENV_FILE (GCP sink contract; source file created on first write)"
 fi
 
 # 5. systemd unit — created only if absent, never started here. ExecStart

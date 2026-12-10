@@ -163,9 +163,13 @@ metadata server, so the file holds no secret.
 #### Scenario: New EnvironmentFile is published atomically
 
 - **WHEN** the EnvironmentFile does not exist
-- **THEN** the provisioner writes a root-owned `0600` temp file beside the
-  destination, validates the six contract settings in it, and publishes it by
-  atomic rename without ever replacing an existing file
+- **THEN** the provisioner writes the temp file beside the destination with
+  privileged I/O so it is root-owned `0600` from creation (writer under
+  `umask 077`), validates the six contract settings through a privileged
+  read, and publishes it with a same-directory hard link that fails when the
+  destination exists — an atomic no-replace primitive, never check-then-move
+- **AND** a concurrent writer that published first is not replaced; the run
+  fails and instructs the operator to re-run to validate the existing file
 - **AND** the JSONL source file need not exist for a valid configured service
   (a missing source is tolerated until it appears)
 - **AND** provisioning never starts or enables the service
@@ -174,7 +178,9 @@ metadata server, so the file holds no secret.
 
 - **WHEN** the EnvironmentFile already exists
 - **THEN** the provisioner parses its assignments as data (never sourcing the
-  file), requires all six staging settings, and rejects legacy sink keys
+  file) BEFORE changing any directory or service, requires all six staging
+  settings, rejects legacy sink keys, rejects duplicate/conflicting
+  assignments, and rejects a project id differing from the requested one
 - **AND** on mismatch it lists only the key names needing repair, without
   printing values, and leaves the file and all services untouched
 - **AND** a conforming existing file is left untouched (idempotent re-run)

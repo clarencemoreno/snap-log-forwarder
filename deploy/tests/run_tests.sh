@@ -1000,7 +1000,8 @@ check "T38 CHECKPOINT_PATH" "CHECKPOINT_PATH=$PROOT/var/checkpoints.json" "$(gre
 check "T38 STARTUP_POLICY" "STARTUP_POLICY=backfill" "$(grep '^STARTUP_POLICY=' "$ENVF")"
 check "T38 no legacy keys" 0 "$(grep -cE '^(CLOUD_LOG_API_URL|CLOUD_LOG_API_KEY|WATCH_FILE_PATH|RUST_LOG_JSON_PATH)=' "$ENVF" || true)"
 check "T38 mode 0600" 600 "$(perms_of "$ENVF")"
-check "T38 root ownership issued via sudo" yes "$(grep -q '^sudo chown root:root' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 root-owned 0600 via privileged writer" yes "$(grep -q '^sudo sh -c' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 published via no-replace ln" yes "$(grep -q '^sudo ln ' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 zero service start/enable" 0 "$(svc_violations)"
 check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
 
@@ -1026,8 +1027,8 @@ D2="$(shasum -a 256 "$PROOT/etc/default/env" | awk '{print $1}')"
 check "T40 repeat exit 0" 0 $RC
 case "$OUT" in *"already present"*) check "T40 reports existing file" yes yes ;; *) check "T40 reports existing file" yes no ;; esac
 check "T40 file digest unchanged" "$D1" "$D2"
-check "T40 published exactly once (mv)" 1 "$(grep -c '^sudo mv' "$FAKE_ROOT/prov_sudo_calls")"
-check "T40 ownership set exactly once" 1 "$(grep -c '^sudo chown root:root' "$FAKE_ROOT/prov_sudo_calls")"
+check "T40 published exactly once (ln)" 1 "$(grep -c '^sudo ln ' "$FAKE_ROOT/prov_sudo_calls")"
+check "T40 privileged writer issued exactly once" 1 "$(grep -c '^sudo sh -c' "$FAKE_ROOT/prov_sudo_calls")"
 check "T40 zero service start/enable on repeat" 0 "$(svc_violations)"
 
 # T41 — existing file: mismatch lists key NAMES only, preserves file, no service calls
@@ -1049,6 +1050,42 @@ case "$OUT" in *CLOUD_LOG_API_URL*) check "T41 names legacy key" yes yes ;; *) c
 case "$OUT" in *SECRET-VALUE-XYZ*) check "T41 never prints values" no yes ;; *) check "T41 never prints values" yes yes ;; esac
 check "T41 legacy file preserved" yes "$([ -f "$ENVF" ] && echo yes || echo no)"
 check "T41 zero service calls on legacy mismatch" 0 "$(svc_violations)"
+# duplicate/conflicting assignment: two SINK_PROVIDER lines are rejected
+printf 'SINK_PROVIDER=gcp\nSINK_PROVIDER=other\nSOURCE_PATHS=/x\nGCL_PROJECT_ID=proj-test-001\nGCL_LOG_NAME=l\nCHECKPOINT_PATH=/c\nSTARTUP_POLICY=backfill\n' > "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T41 duplicate setting exits nonzero" 1 $RC
+case "$OUT" in *SINK_PROVIDER*) check "T41 names duplicate key" yes yes ;; *) check "T41 names duplicate key" yes no ;; esac
+case "$OUT" in *duplicate*) check "T41 flags duplicate class" yes yes ;; *) check "T41 flags duplicate class" yes no ;; esac
+check "T41 duplicate file preserved" 2 "$(grep -c '^SINK_PROVIDER=' "$ENVF")"
+# project differing from the requested one: rejected by key name, value never printed
+printf 'SINK_PROVIDER=gcp\nSOURCE_PATHS=/x\nGCL_PROJECT_ID=PROJ-OLD-SECRET-XYZ\nGCL_LOG_NAME=l\nCHECKPOINT_PATH=/c\nSTARTUP_POLICY=backfill\n' > "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T41 project mismatch exits nonzero" 1 $RC
+case "$OUT" in *GCL_PROJECT_ID*) check "T41 names mismatched key" yes yes ;; *) check "T41 names mismatched key" yes no ;; esac
+case "$OUT" in *PROJ-OLD-SECRET-XYZ*) check "T41 never prints old project value" no yes ;; *) check "T41 never prints old project value" yes yes ;; esac
+check "T41 mismatch file preserved" yes "$([ -f "$ENVF" ] && echo yes || echo no)"
+check "T41 zero service calls on mismatch paths" 0 "$(svc_violations)"
+
+# T42 — two concurrent creators on an empty destination: exactly one publishes
+# (the no-replace ln primitive; a check-then-mv race could double-publish).
+prov_setup
+ENVF="$PROOT/etc/default/env"
+run_provision GCL_PROJECT_ID=proj-test-001 >"$FAKE_ROOT/c1.out" 2>&1 & P1=$!
+run_provision GCL_PROJECT_ID=proj-test-001 >"$FAKE_ROOT/c2.out" 2>&1 & P2=$!
+wait "$P1"; R1=$?; wait "$P2"; R2=$?
+OK_COUNT=0
+[ "$R1" = 0 ] && OK_COUNT=$((OK_COUNT+1))
+[ "$R2" = 0 ] && OK_COUNT=$((OK_COUNT+1))
+check "T42 exactly one concurrent publisher" 1 $OK_COUNT
+LOSSES=$((2 - OK_COUNT))
+if [ "$LOSSES" = 1 ]; then
+  case "$(cat "$FAKE_ROOT/c1.out")$(cat "$FAKE_ROOT/c2.out")" in
+    *"concurrent writer"*) check "T42 loser explains the race" yes yes ;;
+    *) check "T42 loser explains the race" yes no ;;
+  esac
+fi
+check "T42 published file is the contract" "SINK_PROVIDER=gcp" "$(grep '^SINK_PROVIDER=' "$ENVF")"
+check "T42 no temp files left by racers" 0 "$(find "$PROOT/etc/default" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
