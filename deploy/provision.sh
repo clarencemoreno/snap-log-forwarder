@@ -46,35 +46,57 @@ esac
 [ "$(printf '%s' "$GCL_PROJECT_ID" | wc -c | tr -d ' ')" -ge 6 ] \
   || fail "GCL_PROJECT_ID is too short to be a real project id"
 
-# 0b. Validate an EXISTING EnvironmentFile as data BEFORE any directory or
-#     service mutation. Duplicate/conflicting assignments, missing settings,
-#     legacy sink keys, a non-gcp SINK_PROVIDER, or a project id that differs
-#     from the requested one are all rejected. Only key NAMES needing repair
-#     are printed (never values); the file is never sourced or modified.
+# 0b. Validate the EnvironmentFile destination BEFORE any directory or
+#     service mutation. A directory or symlink destination is refused. An
+#     existing file is read ONCE with a privileged snapshot (sudo cat) and
+#     every check runs against that snapshot parsed as data (never sourced):
+#     required keys, uniqueness, allowed keys, legacy sink keys, non-gcp
+#     SINK_PROVIDER, and a project differing from the requested one. Only key
+#     NAMES needing repair are printed (never values).
 STAGE_KEYS="SINK_PROVIDER SOURCE_PATHS GCL_PROJECT_ID GCL_LOG_NAME CHECKPOINT_PATH STARTUP_POLICY"
 LEGACY_KEYS="CLOUD_LOG_API_URL CLOUD_LOG_API_KEY WATCH_FILE_PATH RUST_LOG_JSON_PATH"
+ENV_SNAPSHOT=""
 
-validate_env_file() { # $1 = path; parses as data, prints key names only
-  f="$1"; missing=""; legacy=""; dup=""; badval=""; n=""; existing_proj=""
+if [ -d "$ENV_FILE" ]; then fail "env destination $ENV_FILE is a directory — refusing"; fi
+if [ -L "$ENV_FILE" ]; then fail "env destination $ENV_FILE is a symlink — refusing"; fi
+
+read_env_snapshot() { # $1 = path → ENV_SNAPSHOT; nonzero if unreadable
+  local snap
+  if ! snap="$($SUDO cat -- "$1" 2>/dev/null)"; then ENV_SNAPSHOT=""; return 1; fi
+  ENV_SNAPSHOT="$snap"
+  return 0
+}
+
+validate_snapshot() { # validates $ENV_SNAPSHOT as data; prints key names only
+  missing=""; legacy=""; dup=""; badval=""; unknown=""; n=""; existing_proj=""; k=""
   for k in $STAGE_KEYS; do
-    if ! grep -q "^${k}=." "$f"; then missing="$missing $k"; fi
-    n=$(grep -c "^${k}=" "$f" 2>/dev/null || true)
+    if ! printf '%s\n' "$ENV_SNAPSHOT" | grep -q "^${k}=."; then missing="$missing $k"; fi
+    n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
     if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
   done
   for k in $LEGACY_KEYS; do
-    if grep -q "^${k}=" "$f"; then legacy="$legacy $k"; fi
-    n=$(grep -c "^${k}=" "$f" 2>/dev/null || true)
+    if printf '%s\n' "$ENV_SNAPSHOT" | grep -q "^${k}="; then legacy="$legacy $k"; fi
+    n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
     if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
   done
-  if ! grep -q '^SINK_PROVIDER=gcp$' "$f"; then badval="$badval SINK_PROVIDER"; fi
-  existing_proj=$(grep "^GCL_PROJECT_ID=" "$f" | head -1 | cut -d= -f2- || true)
+  # Allowed-keys check: any assignment key outside the six contract keys and
+  # the named legacy keys is rejected (names only).
+  for k in $(printf '%s\n' "$ENV_SNAPSHOT" | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u); do
+    case " $STAGE_KEYS $LEGACY_KEYS " in
+      *" $k "*) ;;
+      *) unknown="$unknown $k" ;;
+    esac
+  done
+  if ! printf '%s\n' "$ENV_SNAPSHOT" | grep -q '^SINK_PROVIDER=gcp$'; then badval="$badval SINK_PROVIDER"; fi
+  existing_proj=$(printf '%s\n' "$ENV_SNAPSHOT" | grep "^GCL_PROJECT_ID=" | head -1 | cut -d= -f2- || true)
   if [ -n "$existing_proj" ] && [ "$existing_proj" != "$GCL_PROJECT_ID" ]; then
     badval="$badval GCL_PROJECT_ID"
   fi
-  [ -z "$missing$legacy$dup$badval" ] && return 0
+  [ -z "$missing$legacy$dup$badval$unknown" ] && return 0
   [ -n "$missing" ] && say "missing:${missing}" >&2
   [ -n "$legacy" ]  && say "legacy keys present:${legacy}" >&2
   [ -n "$dup" ]     && say "duplicate/conflicting:${dup}" >&2
+  [ -n "$unknown" ] && say "unknown keys present:${unknown}" >&2
   [ -n "$badval" ]  && say "wrong or conflicting values:${badval}" >&2
   return 1
 }
@@ -82,7 +104,10 @@ validate_env_file() { # $1 = path; parses as data, prints key names only
 ENV_EXISTS=0
 if [ -e "$ENV_FILE" ]; then
   ENV_EXISTS=1
-  if ! validate_env_file "$ENV_FILE"; then
+  if ! read_env_snapshot "$ENV_FILE"; then
+    fail "cannot read $ENV_FILE with privileged cat — file and services untouched (fix ownership/mode, then re-run)"
+  fi
+  if ! validate_snapshot; then
     fail "env file $ENV_FILE needs repair (key names above; values not printed) — file and services untouched"
   fi
   say "env file $ENV_FILE already present and conforms to the contract (left untouched)"
@@ -111,20 +136,32 @@ $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 0755 "$STATE_DIR"
 $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 0755 "$STATE_DIR/incoming"
 
 # 4. EnvironmentFile — GCP sink contract; created once, never overwritten.
-#    All I/O on the destination path is PRIVILEGED: the temp file is created
-#    root-owned 0600 by the sudo'd writer (umask 077), validated through a
-#    privileged read, and published with a same-directory hard link (`ln`
-#    fails with EEXIST when the destination already exists — an atomic
-#    no-replace primitive, so a check-then-mv race cannot replace a
-#    concurrent writer). The file is never sourced; validation parses
-#    assignments as data.
+#    All I/O on the destination path is PRIVILEGED: a unique temp file is
+#    created with privileged mktemp (mode 0600 from creation) in the
+#    destination directory, filled via privileged tee, validated from a
+#    single privileged snapshot, and published with a same-directory hard
+#    link that refuses to replace an existing destination (no check-then-mv
+#    race). If a concurrent creator wins, its file is re-read and validated
+#    and ADOPTED when conforming — never clobbered. The file is never
+#    sourced; validation parses assignments as data.
 ENV_TMP=""
-trap '[ -n "$ENV_TMP" ] && $SUDO rm -f "$ENV_TMP" 2>/dev/null || true' EXIT
+trap '[ -n "$ENV_TMP" ] && $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true' EXIT
+
+publish_no_clobber() { # $1 tmp, $2 dest → 0 published; nonzero if dest exists
+  # GNU ln -T treats the destination as a plain file; BSD ln refuses to
+  # overwrite without -f as well, so the guarded fallback is equivalent.
+  if $SUDO ln -T -- "$1" "$2" 2>/dev/null; then return 0; fi
+  if [ ! -e "$2" ] && $SUDO ln -- "$1" "$2" 2>/dev/null; then return 0; fi
+  return 1
+}
 
 if [ "$ENV_EXISTS" = 0 ]; then
-  [ -d "$(dirname "$ENV_FILE")" ] || fail "destination directory $(dirname "$ENV_FILE") does not exist"
-  ENV_TMP="${ENV_FILE}.tmp.$$"
-  cat <<EOF | $SUDO sh -c 'umask 077; exec cat > "$1"' sh "$ENV_TMP"
+  DEST_DIR="$(dirname "$ENV_FILE")"
+  [ -d "$DEST_DIR" ] || fail "destination directory $DEST_DIR does not exist"
+  # Privileged mktemp: unique name, mode 0600 from creation, same directory.
+  ENV_TMP="$($SUDO mktemp "$DEST_DIR/.snap-env.XXXXXX")" \
+    || fail "privileged mktemp in $DEST_DIR failed"
+  cat <<EOF | $SUDO tee "$ENV_TMP" >/dev/null
 # ${SERVICE_NAME} staging configuration (provisioned skeleton).
 # GCP sink contract — authenticates via the GCE metadata server (instance
 # identity). Do not add CLOUD_LOG_API_URL, CLOUD_LOG_API_KEY, or any secret.
@@ -135,18 +172,27 @@ GCL_LOG_NAME=${SERVICE_NAME}
 CHECKPOINT_PATH=${STATE_DIR}/checkpoints.json
 STARTUP_POLICY=backfill
 EOF
-  # Validate through a privileged read (the temp is root-owned 0600).
-  for k in $STAGE_KEYS; do
-    $SUDO grep -q "^${k}=." "$ENV_TMP" || { $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""; fail "internal: temp env file lacks ${k}"; }
-  done
-  $SUDO grep -q '^SINK_PROVIDER=gcp$' "$ENV_TMP" || { $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""; fail "internal: temp env file SINK_PROVIDER is not gcp"; }
-  # Publish atomically WITHOUT replacing: ln fails if the destination exists.
-  if ! $SUDO ln "$ENV_TMP" "$ENV_FILE" 2>/dev/null; then
-    $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
-    fail "concurrent writer published $ENV_FILE first — not replacing it; re-run to validate the existing file"
+  # Validate through a single privileged snapshot of the temp file.
+  if ! read_env_snapshot "$ENV_TMP" || ! validate_snapshot; then
+    $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+    fail "internal: generated temp env file violates the contract (key names above)"
   fi
-  $SUDO rm -f "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
-  say "created env file $ENV_FILE (GCP sink contract; source file created on first write)"
+  if publish_no_clobber "$ENV_TMP" "$ENV_FILE"; then
+    $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+    say "created env file $ENV_FILE (GCP sink contract; source file created on first write)"
+  else
+    # Destination exists: a concurrent creator won. Re-read and validate the
+    # winner's file from a fresh snapshot; adopt it when conforming, refuse
+    # when not. Never clobber.
+    $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+    if ! read_env_snapshot "$ENV_FILE"; then
+      fail "concurrent publish raced and $ENV_FILE is now unreadable — inspect before retrying"
+    fi
+    if ! validate_snapshot; then
+      fail "concurrent winner's env file is invalid (key names above) — file preserved, not clobbered"
+    fi
+    say "concurrent creator published a conforming $ENV_FILE — adopted; not clobbering"
+  fi
 fi
 
 # 5. systemd unit — created only if absent, never started here. ExecStart

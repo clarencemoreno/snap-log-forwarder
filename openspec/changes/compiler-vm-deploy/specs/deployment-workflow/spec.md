@@ -160,27 +160,32 @@ metadata server, so the file holds no secret.
 - **THEN** it fails before creating or modifying anything (no directories,
   lock dir, EnvironmentFile, or unit is touched)
 
-#### Scenario: New EnvironmentFile is published atomically
+#### Scenario: New EnvironmentFile is published without clobbering
 
 - **WHEN** the EnvironmentFile does not exist
-- **THEN** the provisioner writes the temp file beside the destination with
-  privileged I/O so it is root-owned `0600` from creation (writer under
-  `umask 077`), validates the six contract settings through a privileged
-  read, and publishes it with a same-directory hard link that fails when the
-  destination exists — an atomic no-replace primitive, never check-then-move
-- **AND** a concurrent writer that published first is not replaced; the run
-  fails and instructs the operator to re-run to validate the existing file
+- **THEN** the provisioner creates a unique temp file in the destination
+  directory with **privileged `mktemp` (mode `0600` from creation)**, fills it
+  through privileged I/O, validates the six contract settings from a single
+  privileged snapshot, and publishes it with a same-directory hard link
+  (`ln -T` with a guarded BSD fallback) that refuses to replace an existing
+  destination — never check-then-move
+- **AND** when a concurrent creator published first, the loser re-reads and
+  validates the winner's file and **adopts** it when conforming, or refuses
+  when not; nothing is ever clobbered
 - **AND** the JSONL source file need not exist for a valid configured service
   (a missing source is tolerated until it appears)
 - **AND** provisioning never starts or enables the service
 
-#### Scenario: Existing EnvironmentFile is parsed as data, never sourced
+#### Scenario: Existing EnvironmentFile is validated from one privileged snapshot
 
-- **WHEN** the EnvironmentFile already exists
-- **THEN** the provisioner parses its assignments as data (never sourcing the
-  file) BEFORE changing any directory or service, requires all six staging
-  settings, rejects legacy sink keys, rejects duplicate/conflicting
-  assignments, and rejects a project id differing from the requested one
+- **WHEN** the EnvironmentFile destination exists (or is a symlink or
+  directory — both refused before any mutation)
+- **THEN** the provisioner reads it ONCE with a privileged `cat` snapshot and
+  parses assignments as data (never sourcing the file): required keys,
+  uniqueness, allowed keys only, legacy sink keys rejected, `SINK_PROVIDER`
+  must be `gcp`, and the project must equal the requested one
+- **AND** an unreadable file fails the run before any directory or service
+  mutation, with the file's mode and content preserved
 - **AND** on mismatch it lists only the key names needing repair, without
   printing values, and leaves the file and all services untouched
 - **AND** a conforming existing file is left untouched (idempotent re-run)

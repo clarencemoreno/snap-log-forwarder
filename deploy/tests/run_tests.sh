@@ -1000,10 +1000,11 @@ check "T38 CHECKPOINT_PATH" "CHECKPOINT_PATH=$PROOT/var/checkpoints.json" "$(gre
 check "T38 STARTUP_POLICY" "STARTUP_POLICY=backfill" "$(grep '^STARTUP_POLICY=' "$ENVF")"
 check "T38 no legacy keys" 0 "$(grep -cE '^(CLOUD_LOG_API_URL|CLOUD_LOG_API_KEY|WATCH_FILE_PATH|RUST_LOG_JSON_PATH)=' "$ENVF" || true)"
 check "T38 mode 0600" 600 "$(perms_of "$ENVF")"
-check "T38 root-owned 0600 via privileged writer" yes "$(grep -q '^sudo sh -c' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
-check "T38 published via no-replace ln" yes "$(grep -q '^sudo ln ' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 root-owned 0600 via privileged mktemp+tee" yes "$(grep -q '^sudo mktemp' "$FAKE_ROOT/prov_sudo_calls" && grep -q '^sudo tee' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 published via no-replace ln" yes "$(grep -q '^sudo ln' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 validation via privileged snapshot cat" yes "$(grep -qE '^sudo (cat|grep)' "$FAKE_ROOT/prov_sudo_calls" || grep -q 'sudo cat' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 zero service start/enable" 0 "$(svc_violations)"
-check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' -o -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
 
 # T39 — missing/invalid project id: failure with ZERO mutation
 prov_setup
@@ -1027,8 +1028,8 @@ D2="$(shasum -a 256 "$PROOT/etc/default/env" | awk '{print $1}')"
 check "T40 repeat exit 0" 0 $RC
 case "$OUT" in *"already present"*) check "T40 reports existing file" yes yes ;; *) check "T40 reports existing file" yes no ;; esac
 check "T40 file digest unchanged" "$D1" "$D2"
-check "T40 published exactly once (ln)" 1 "$(grep -c '^sudo ln ' "$FAKE_ROOT/prov_sudo_calls")"
-check "T40 privileged writer issued exactly once" 1 "$(grep -c '^sudo sh -c' "$FAKE_ROOT/prov_sudo_calls")"
+check "T40 published exactly once (mktemp)" 1 "$(grep -c '^sudo mktemp' "$FAKE_ROOT/prov_sudo_calls")"
+check "T40 repeat never re-creates" 0 "$(grep -c 'created env file' <<< "$OUT")"
 check "T40 zero service start/enable on repeat" 0 "$(svc_violations)"
 
 # T41 — existing file: mismatch lists key NAMES only, preserves file, no service calls
@@ -1066,26 +1067,57 @@ case "$OUT" in *PROJ-OLD-SECRET-XYZ*) check "T41 never prints old project value"
 check "T41 mismatch file preserved" yes "$([ -f "$ENVF" ] && echo yes || echo no)"
 check "T41 zero service calls on mismatch paths" 0 "$(svc_violations)"
 
-# T42 — two concurrent creators on an empty destination: exactly one publishes
-# (the no-replace ln primitive; a check-then-mv race could double-publish).
+# T42 — two concurrent creators on an empty destination: the no-clobber ln
+# primitive guarantees exactly one CREATOR; the loser re-reads, validates the
+# winner's conforming file, and ADOPTS it (exits 0) — nothing is clobbered.
 prov_setup
 ENVF="$PROOT/etc/default/env"
 run_provision GCL_PROJECT_ID=proj-test-001 >"$FAKE_ROOT/c1.out" 2>&1 & P1=$!
 run_provision GCL_PROJECT_ID=proj-test-001 >"$FAKE_ROOT/c2.out" 2>&1 & P2=$!
 wait "$P1"; R1=$?; wait "$P2"; R2=$?
-OK_COUNT=0
-[ "$R1" = 0 ] && OK_COUNT=$((OK_COUNT+1))
-[ "$R2" = 0 ] && OK_COUNT=$((OK_COUNT+1))
-check "T42 exactly one concurrent publisher" 1 $OK_COUNT
-LOSSES=$((2 - OK_COUNT))
-if [ "$LOSSES" = 1 ]; then
-  case "$(cat "$FAKE_ROOT/c1.out")$(cat "$FAKE_ROOT/c2.out")" in
-    *"concurrent writer"*) check "T42 loser explains the race" yes yes ;;
-    *) check "T42 loser explains the race" yes no ;;
-  esac
-fi
+ALL_OUT="$(cat "$FAKE_ROOT/c1.out")$(cat "$FAKE_ROOT/c2.out")"
+check "T42 both racers exit 0 (loser adopts winner)" "0 0" "$R1 $R2"
+check "T42 exactly one creator" 1 "$(grep -c 'created env file' <<< "$ALL_OUT")"
+check "T42 adopted-or-present message present" yes "$(grep -q 'adopted\|already present' <<< "$ALL_OUT" && echo yes || echo no)"
 check "T42 published file is the contract" "SINK_PROVIDER=gcp" "$(grep '^SINK_PROVIDER=' "$ENVF")"
-check "T42 no temp files left by racers" 0 "$(find "$PROOT/etc/default" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "T42 project is the requested one" "GCL_PROJECT_ID=proj-test-001" "$(grep '^GCL_PROJECT_ID=' "$ENVF")"
+check "T42 no temp files left by racers" 0 "$(find "$PROOT/etc/default" \( -name '.snap-env.*' -o -name '*.tmp.*' \) 2>/dev/null | wc -l | tr -d ' ')"
+check "T42 zero service start/enable" 0 "$(svc_violations)"
+
+# T43 — read failure, symlink/directory destinations, unknown keys.
+# (Root-owned destination semantics: the harness sudo stub runs as the test
+# user, so an unreadable file is simulated via mode 000 — the privileged-read
+# failure path is identical; true root ownership is VM-verified, tasks 1.5.)
+prov_setup
+ENVF="$PROOT/etc/default/env"
+printf 'SINK_PROVIDER=gcp\nSOURCE_PATHS=/x\nGCL_PROJECT_ID=proj-test-001\nGCL_LOG_NAME=l\nCHECKPOINT_PATH=/c\nSTARTUP_POLICY=backfill\n' > "$ENVF"
+chmod 000 "$ENVF"
+P_BEFORE="$(perms_of "$ENVF")"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T43 unreadable env exits nonzero" 1 $RC
+case "$OUT" in *"cannot read"*) check "T43 names the read failure" yes yes ;; *) check "T43 names the read failure" yes no ;; esac
+check "T43 unreadable file untouched (mode preserved)" "$P_BEFORE" "$(perms_of "$ENVF")"
+check "T43 read failure mutates no dirs" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
+chmod 644 "$ENVF"
+# symlink destination refused before any mutation
+rm "$ENVF"; ln -s /etc/hosts "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T43 symlink destination refused" 1 $RC
+case "$OUT" in *symlink*) check "T43 names symlink refusal" yes yes ;; *) check "T43 names symlink refusal" yes no ;; esac
+check "T43 symlink target untouched" yes "$([ -e /etc/hosts ] && echo yes || echo no)"
+rm "$ENVF"; mkdir "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T43 directory destination refused" 1 $RC
+case "$OUT" in *directory*) check "T43 names directory refusal" yes yes ;; *) check "T43 names directory refusal" yes no ;; esac
+rmdir "$ENVF"
+# unknown key rejected by name; value never printed
+printf 'SINK_PROVIDER=gcp\nSOURCE_PATHS=/x\nGCL_PROJECT_ID=proj-test-001\nGCL_LOG_NAME=l\nCHECKPOINT_PATH=/c\nSTARTUP_POLICY=backfill\nMYSTERY_KEY=top-secret-value\n' > "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T43 unknown key exits nonzero" 1 $RC
+case "$OUT" in *MYSTERY_KEY*) check "T43 names unknown key" yes yes ;; *) check "T43 names unknown key" yes no ;; esac
+case "$OUT" in *top-secret-value*) check "T43 never prints unknown value" no yes ;; *) check "T43 never prints unknown value" yes yes ;; esac
+check "T43 unknown-key file preserved" yes "$([ -f "$ENVF" ] && echo yes || echo no)"
+check "T43 zero service calls across T43" 0 "$(svc_violations)"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

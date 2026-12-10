@@ -1,9 +1,0 @@
-# snap-log-forwarder-staging staging configuration (provisioned skeleton).
-# GCP sink contract — authenticates via the GCE metadata server (instance
-# identity). Do not add CLOUD_LOG_API_URL, CLOUD_LOG_API_KEY, or any secret.
-SINK_PROVIDER=gcp
-SOURCE_PATHS=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/tmp.dHQUWQaSSc/prov/var/incoming/app.jsonl
-GCL_PROJECT_ID=proj-test-001
-GCL_LOG_NAME=snap-log-forwarder-staging
-CHECKPOINT_PATH=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/tmp.dHQUWQaSSc/prov/var/checkpoints.json
-STARTUP_POLICY=backfill
