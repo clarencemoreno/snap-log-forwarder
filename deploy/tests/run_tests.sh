@@ -19,6 +19,7 @@ setup() { # fresh fake root + stub bin dir + git repo with origin
 
   cat > "$STUB/cargo" <<'EOF'
 #!/bin/sh
+printf '%s\n' "cargo $*" >> "${FAKE_ROOT:?}/cargo_calls" 2>/dev/null || true
 case "$1" in
   test) exit 0 ;;
   build) mkdir -p target/release; printf '%s' "${STUB_BIN_CONTENT:-NEWBIN}" > target/release/snap-log-forwarder ;;
@@ -37,8 +38,34 @@ for a in "$@"; do
   if [ -z "$SRC" ]; then SRC="$a"; else DST="$a"; fi
 done
 case "$DST" in *:*) REMOTE="${DST#*:}" ;; *) REMOTE="$DST" ;; esac
+# TOCTOU proof: STUB_TAMPER_ORIGINAL=1 overwrites the ORIGINAL prebuilt
+# artifact after deploy.sh snapshotted it but before/at transfer time. A
+# deploy that reopens the original path uploads tampered bytes; one that
+# uploads its verified snapshot is unaffected.
+if [ "${STUB_TAMPER_ORIGINAL:-}" = 1 ] && [ "${REMOTE##*/}" = snap-log-forwarder.new ] && [ -n "${PREBUILT_BIN:-}" ]; then
+  printf 'TAMPERED-AFTER-SNAPSHOT' > "$PREBUILT_BIN"
+fi
 mkdir -p "$(dirname "$REMOTE")"
 cp "$SRC" "$REMOTE"
+# Fault injection: STUB_CRASH_INSTALL=1 turns the copied install.sh into one
+# that dies before printing any result marker — a simulated hard crash /
+# disconnect with an unclear install outcome.
+if [ "${STUB_CRASH_INSTALL:-}" = 1 ] && [ "${REMOTE##*/}" = install.sh ]; then
+  { echo 'echo "install: simulated hard crash (test)" >&2'; echo 'exit 9'; cat "$REMOTE"; } > "$REMOTE.crash" && mv "$REMOTE.crash" "$REMOTE"
+fi
+# Fault injection: STUB_SILENT_INSTALL=1 turns the copied install.sh into one
+# that exits 0 WITHOUT printing any result marker — the success-marker gap.
+if [ "${STUB_SILENT_INSTALL:-}" = 1 ] && [ "${REMOTE##*/}" = install.sh ]; then
+  echo 'exit 0' > "$REMOTE"
+fi
+# Test-side lock-dir injection: the production install.sh hard-codes
+# /run/lock/snap-deploy (fixed, administrator-owned, no env override). This
+# macOS harness has no /run, so the COPIED install.sh gets one line retargeted
+# at the fake lock dir. The script under test (and $DEPLOY_DIR/install.sh)
+# itself is never modified.
+if [ "${REMOTE##*/}" = install.sh ]; then
+  sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$REMOTE" > "$REMOTE.lockpatch" && mv "$REMOTE.lockpatch" "$REMOTE"
+fi
 EOF
   cat > "$STUB/systemctl" <<'EOF'
 #!/bin/sh
@@ -47,6 +74,7 @@ case "$1" in
   show)
     case "$3" in
       KillSignal) echo "${STUB_KILL_SIGNAL:-2}"; exit 0 ;;
+      ExecStart) echo "{ path=${STUB_EXEC_START:-$INSTALL_DIR/$BINARY_NAME} ; argv[]=$INSTALL_DIR/$BINARY_NAME ; ignore_errors=no }"; exit 0 ;;
       ActiveState)
         if [ -f "$FAKE_ROOT/deactivate_stuck" ]; then echo deactivating; exit 0; fi
         if [ -f "$FAKE_ROOT/deactivate_delay" ]; then
@@ -68,17 +96,143 @@ case "$1" in
     if [ -f "$FAKE_ROOT/health_fail" ]; then echo stopped > "$STATE"; else echo running > "$STATE"; fi ;;
   restart) echo x >> "$FAKE_ROOT/restart_count"; echo running > "$STATE" ;;
 esac
-exit 0
+
 EOF
+  cat > "$STUB/_flock.py" <<'PYEOF'
+# flock stub backend: real flock(2) semantics via fcntl, for both forms:
+#   flock [-n] <file> [cmd ...]  — lock the file, run cmd (or hold stdin)
+#   flock [-n] <fd>              — lock the caller's inherited fd and exit;
+#     the lock persists because the caller's own fd (shared open file
+#     description) stays open for its lifetime (install.sh uses this form).
+import fcntl, os, subprocess, sys
+args = sys.argv[1:]
+nb = False
+while args and args[0] in ("-n", "-x", "-u", "-s"):
+    if args[0] == "-n":
+        nb = True
+    args = args[1:]
+if not args:
+    sys.exit(0)
+target = args[0]
+rest = args[1:]
+if target.isdigit():
+    try:
+        fcntl.flock(int(target), fcntl.LOCK_EX | (fcntl.LOCK_NB if nb else 0))
+    except OSError:
+        sys.exit(1)
+    sys.exit(0)
+fd = os.open(target, os.O_RDWR | os.O_CREAT, 0o666)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nb else 0))
+except OSError:
+    sys.exit(1)
+if rest:
+    sys.exit(subprocess.call(rest))
+sys.stdin.read()
+PYEOF
   cat > "$STUB/flock" <<'EOF'
 #!/bin/sh
-while [ "${1#-}" != "$1" ]; do shift; done
-[ $# -gt 0 ] && shift
+# flock stub: real flock(2) via python3 (macOS has no flock(1)). Handles
+# `flock [-n] <file> [cmd ...]` and the fd form `flock [-n] <fd>` used by
+# install.sh's in-process locking.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "flock stub requires python3" >&2; exit 127
+fi
+exec python3 "$(dirname "$0")/_flock.py" "$@"
+EOF
+
+  # gcloud stub: only `compute ssh` (with --command) and `compute scp`.
+  cat > "$STUB/gcloud" <<'EOF'
+#!/bin/bash
+[ "$1" = compute ] || exit 1
+sub="$2"; shift 2
+positional=()
+command_str=""
+tunnel=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tunnel-through-iap) tunnel=1; shift ;;
+    --project=*|--zone=*|--quiet) shift ;;
+    --command) command_str="$2"; shift 2 ;;
+    --command=*) command_str="${1#--command=}"; shift ;;
+    *) positional+=("$1"); shift ;;
+  esac
+done
+echo "gcloud $sub instance=${positional[0]} tunnel=$tunnel" >> "$FAKE_ROOT/gcloud_calls"
+case "$sub" in
+  ssh)
+    [ -n "$command_str" ] || exit 1
+    exec bash -c "$command_str" ;;
+  scp)
+    dst="${positional[1]}"
+    cp "${positional[0]}" "${dst#*:}"
+    # Same test-side lock-dir injection as the scp stub: retarget the copied
+    # install.sh's fixed lock dir at the fake root (and drop the root-owned
+    # dir check, which a macOS harness cannot satisfy).
+    remote="${dst#*:}"
+    if [ "${remote##*/}" = install.sh ]; then
+      sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$remote" > "$remote.lockpatch" && mv "$remote.lockpatch" "$remote"
+    fi ;;
+  *) exit 1 ;;
+esac
+
+EOF
+  chmod +x "$STUB/gcloud"
+
+  # sudo stub: records invocations, then execs the command unchanged.
+  cat > "$STUB/sudo" <<'EOF'
+#!/bin/bash
+echo "sudo $*" >> "$FAKE_ROOT/sudo_calls"
 exec "$@"
 EOF
+  chmod +x "$STUB/sudo"
   cat > "$STUB/sha256sum" <<'EOF'
 #!/bin/sh
 exec shasum -a 256 "$@"
+EOF
+  # file stub: STUB_FILE_OUT forces the output (the harness cannot easily
+  # produce real ELF binaries on macOS); otherwise delegate to the system file.
+  cat > "$STUB/file" <<'EOF'
+#!/bin/sh
+if [ -n "${STUB_FILE_OUT:-}" ]; then echo "$STUB_FILE_OUT"; exit 0; fi
+exec /usr/bin/file "$@"
+EOF
+  # mv stub: strips GNU-only flags the platform mv may lack (-T), and can
+  # simulate an interruption exactly at the final atomic replace.
+  cat > "$STUB/mv" <<'EOF'
+#!/bin/bash
+fail_t="${STUB_FAIL_MV_T:-}"
+# -T is GNU-only (macOS mv lacks it): honor STUB_FAIL_MV_T, then drop it so
+# the exec is portable. "$@" is otherwise preserved verbatim.
+args=()
+for a in "$@"; do
+  if [ "$a" = "-T" ]; then
+    [ "$fail_t" = 1 ] && exit 1
+    continue
+  fi
+  args+=("$a")
+done
+src=""; dst=""
+for a in "${args[@]}"; do
+  case "$a" in -*) continue ;; esac
+  if [ -z "$src" ]; then src="$a"; else dst="$a"; fi
+done
+# GNU-coreutils fidelity: refuse a move where src and dst are the SAME file
+# (same device+inode). macOS mv allows it; Linux mv refuses. Without this the
+# harness cannot catch backup-link collisions like the one a real Debian VM
+# integration run exposed (stale .prev sharing the live inode).
+if [ -n "$src" ] && [ -n "$dst" ] && [ "$src" != "$dst" ] && [ -e "$src" ] && [ -e "$dst" ]; then
+  s="$(stat -c '%d:%i' "$src" 2>/dev/null || stat -f '%d:%i' "$src")"
+  d="$(stat -c '%d:%i' "$dst" 2>/dev/null || stat -f '%d:%i' "$dst")"
+  if [ "$s" = "$d" ]; then echo "mv: '$src' and '$dst' are the same file" >&2; exit 1; fi
+fi
+exec /bin/mv "${args[@]}"
+EOF
+  # chmod stub: STUB_CHMOD_FAIL=1 fails the mandatory staging-root chmod 700.
+  cat > "$STUB/chmod" <<'EOF'
+#!/bin/sh
+if [ "${STUB_CHMOD_FAIL:-}" = 1 ] && [ "$1" = 700 ]; then exit 1; fi
+exec /bin/chmod "$@"
 EOF
   chmod +x "$STUB"/*
   export PATH="$STUB:$PATH"
@@ -96,12 +250,68 @@ EOF
   git checkout -q main
 }
 
-run_deploy() { # run_deploy <sha> — env defaults for the fake runtime VM
-  TRADER_HOST=fake REPO_DIR="$FAKE_ROOT/work" \
+run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
+  TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
+  REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" \
+  STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_SILENT_INSTALL="${STUB_SILENT_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
+  REPO_DIR="$FAKE_ROOT/work" \
   INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc \
   BINARY_NAME=snap-log-forwarder DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS_OVERRIDE:-1}" HEALTH_CHECK_SECS=1 \
   DEPLOY_LOG="$FAKE_ROOT/deploy.log" STUB_BIN_CONTENT="${1:-NEWBIN}" \
-  bash "$DEPLOY_DIR/deploy.sh" "$2"
+  STUB_TAMPER_ORIGINAL="${STUB_TAMPER_ORIGINAL:-}" \
+  PREBUILT_BIN="${PREBUILT_BIN:-}" PREBUILT_MANIFEST="${PREBUILT_MANIFEST:-}" \
+  bash "$DEPLOY_DIR/deploy.sh" "$2" ${3:-}
+}
+
+# elf_fixture <path> <etype 1=REL|2=EXEC|3=DYN> <machine dec 62=x86-64> <interp 0|1>
+# Writes a minimal but structurally valid ELF64 header (plus one PT_INTERP
+# program header when interp=1) so deploy.sh's header gate parses REAL bytes.
+elf_fixture() {
+  local path="$1" etype="$2" machine="$3" interp="$4"
+  local m_lo m_hi et_lo
+  m_lo=$(printf '%03o' $((machine & 255))); m_hi=$(printf '%03o' $(((machine >> 8) & 255)))
+  et_lo=$(printf '%03o' "$etype")
+  {
+    printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000'
+    printf "\\$et_lo\000\\$m_lo\\$m_hi"
+    printf '\001\000\000\000'
+    printf '\000\000\000\000\000\000\000\000'
+    if [ "$interp" = 1 ]; then printf '\100\000\000\000\000\000\000\000'; else printf '\000\000\000\000\000\000\000\000'; fi
+    printf '\000\000\000\000\000\000\000\000'
+    printf '\000\000\000\000'
+    printf '\100\000\070\000'
+    if [ "$interp" = 1 ]; then printf '\001\000'; else printf '\000\000'; fi
+    printf '\000\000\000\000\000\000'
+  } > "$path"
+  if [ "$interp" = 1 ]; then
+    { printf '\003\000\000\000\170\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\034\000\000\000\000\000\000\000\034\000\000\000\000\000\000\000\004\000\000\000\100\000\000\000\000\000\000\000'
+      printf '/lib64/ld-linux-x86-64.so.2\0'; } >> "$path"
+  fi
+}
+
+# mk_prebuilt — create a prebuilt artifact + a VALID trusted manifest bound to
+# $MERGED_SHA; exports PREBUILT_BIN/PREBUILT_MANIFEST and a STUB_FILE_OUT.
+# Default fixture: an x86-64 PIE (accepted kind). Override with FIX_ETYPE /
+# FIX_MACHINE / FIX_INTERP / FIX_FILE_OUT for rejection fixtures.
+mk_prebuilt() {
+  elf_fixture "$FAKE_ROOT/artifact" "${FIX_ETYPE:-3}" "${FIX_MACHINE:-62}" "${FIX_INTERP:-1}"
+  PREBUILT_BIN="$FAKE_ROOT/artifact" PREBUILT_MANIFEST="$FAKE_ROOT/manifest"; export PREBUILT_BIN PREBUILT_MANIFEST
+  _sum="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+  cat > "$FAKE_ROOT/manifest" <<EOF
+GIT_SHA=$MERGED_SHA
+ARTIFACT_SHA256=$_sum
+ARCH=x86-64
+OS=Linux
+RUSTC=rustc 1.99.0 (test)
+CARGO=cargo 1.99.0 (test)
+BUILDER=tester@builder
+BUILT_AT=2026-12-09T00:00:00Z
+TESTS=cargo test --locked -- --test-threads=1: 43 passed, 0 failed
+BUILD_ELAPSED_S=110
+TEST_ELAPSED_S=95
+EOF
+  # file(1) stub output format matches `file -b` (content only, no filename).
+  STUB_FILE_OUT="${FIX_FILE_OUT:-ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2}"; export STUB_FILE_OUT
 }
 
 echo "== syntax =="
@@ -109,6 +319,7 @@ for f in "$DEPLOY_DIR/deploy.sh" "$DEPLOY_DIR/install.sh"; do
   bash -n "$f" && check "bash -n $(basename "$f")" 0 0 || check "bash -n $(basename "$f")" 0 1
 done
 command -v shellcheck >/dev/null 2>&1 && { shellcheck -S warning -x "$DEPLOY_DIR/deploy.sh" "$DEPLOY_DIR/install.sh" >/dev/null 2>&1 && check "shellcheck (warnings)" 0 0 || check "shellcheck (warnings)" 0 1; } || echo "  skip shellcheck (not installed)"
+
 
 echo "== T1: unmerged SHA is refused =="
 setup
@@ -123,7 +334,8 @@ echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/sn
 echo running > "$FAKE_ROOT/svc_state"
 printf 'BAD' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new"
 printf '0000000000000000000000000000000000000000000000000000000000000000  snap-log-forwarder.new\n' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new.sha256"
-OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
+sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$DEPLOY_DIR/install.sh" > "$FAKE_ROOT/install.test.sh"
+OUT="$(INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$FAKE_ROOT/install.test.sh" abc123 2>&1)"; RC=$?
 check "exit code" 1 $RC
 case "$OUT" in *"checksum mismatch"*) check "mismatch message" yes yes ;; *) check "mismatch message" yes no ;; esac
 check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
@@ -185,8 +397,12 @@ echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/sn
 echo running > "$FAKE_ROOT/svc_state"
 OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
 check "exit code" 0 $RC
-STAGED_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-check "staging uses a per-run subdirectory" 1 "$STAGED_DIRS"
+STAGED_DIRS="$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "run staging dir is cleaned up after deploy" 0 "$STAGED_DIRS"
+LEGACY_DIRS="$(find "$FAKE_ROOT/opt/snap/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "no staging dirs left under root-owned INSTALL_DIR" 0 "$LEGACY_DIRS"
+[ -d "$FAKE_ROOT/staging" ] \
+  && check "staging root is created under the user-writable root" yes yes || check "staging root is created under the user-writable root" yes no
 
 echo "== T6b: string-form KillSignal (SIGINT) is also accepted =="
 setup
@@ -280,6 +496,433 @@ check "exit code" 1 $RC
 check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "operator's stop respected (service stays stopped)" stopped "$(cat "$FAKE_ROOT/svc_state")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T14: gcp_iap transport deploys through the gcloud IAP tunnel =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo stopped > "$FAKE_ROOT/svc_state"
+SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
+  run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'gcloud ssh instance=fake tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "used gcloud ssh with iap tunnel" yes yes || check "used gcloud ssh with iap tunnel" yes no
+[ "$(grep -c 'gcloud scp .* tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "used gcloud scp with iap tunnel" yes yes || check "used gcloud scp with iap tunnel" yes no
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
+SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+check "gcp_iap without GCP_PROJECT exits 2" 2 $?
+
+echo "== T15: unit ExecStart mismatch aborts before touching the service =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+STUB_EXEC_START=/usr/local/bin/snap-log-forwarder \
+  run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
+
+echo "== T16: privileged ops route through REMOTE_SUDO =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo stopped > "$FAKE_ROOT/svc_state"
+REMOTE_SUDO=sudo run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c '^sudo systemctl start' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 1 ] \
+  && check "systemctl start went through sudo" yes yes || check "systemctl start went through sudo" yes no
+[ "$(grep -c '^sudo mv' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "binary swap mv went through sudo" yes yes || check "binary swap mv went through sudo" yes no
+[ "$(grep -c '^sudo systemctl show' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" = 0 ] \
+  && check "queries never use sudo" yes yes || check "queries never use sudo" yes no
+[ "$(grep -c '^sudo cp' "$FAKE_ROOT/sudo_calls" 2>/dev/null || true)" -ge 1 ] \
+  && check "prepared copy into INSTALL_DIR went through sudo" yes yes || check "prepared copy into INSTALL_DIR went through sudo" yes no
+[ "$(find "$FAKE_ROOT/opt/snap" -maxdepth 1 -name '.snap-log-forwarder.prep.*' | wc -l | tr -d ' ')" = 0 ] \
+  && check "no prepared temp file left behind" 0 0 || check "no prepared temp file left behind" 0 1
+
+echo "== T17: root-owned destination fails prepare BEFORE the service is stopped =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+chmod 555 "$FAKE_ROOT/opt/snap"
+REMOTE_SUDO=sudo run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+chmod 755 "$FAKE_ROOT/opt/snap"
+check "exit code" 1 $RC
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+[ "$(grep -c 'stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "failure recorded as install stage with rollback=none" yes yes || check "failure recorded as install stage with rollback=none" yes no
+check "no prepared temp file left behind" 0 "$(find "$FAKE_ROOT/opt/snap" -maxdepth 1 -name '.snap-log-forwarder.prep.*' | wc -l | tr -d ' ')"
+
+echo "== T18: symlinked staging base is refused, nothing reaches the target =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap" "$FAKE_ROOT/evil"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+ln -s "$FAKE_ROOT/evil" "$FAKE_ROOT/staging"
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+check "nothing transferred through the symlink" 0 "$(find "$FAKE_ROOT/evil" -mindepth 1 | wc -l | tr -d ' ')"
+[ "$(grep -c 'stage=transfer' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "refusal recorded as transfer failure" yes yes || check "refusal recorded as transfer failure" yes no
+
+echo "== T19: install lock serializes deploys (held lock -> clean refusal) =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+LOCK_KEY="$(printf '%s' "$(realpath "$FAKE_ROOT/opt/snap")/snap-log-forwarder" | sha256sum | cut -c1-32)"
+mkdir -p "$FAKE_ROOT/lock"
+LOCKF="$FAKE_ROOT/lock/snap-deploy-$LOCK_KEY.lock"
+touch "$LOCKF"
+flock "$LOCKF" sleep 30 & HOLDER=$!   # another deploy holds the keyed lock
+sleep 0.3
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "locked deploy refused" 1 $RC
+check "live binary untouched while locked" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service never stopped while locked" active "$(cat "$FAKE_ROOT/svc_state")"
+[ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "locked refusal recorded as install failure" yes yes || check "locked refusal recorded as install failure" yes no
+[ "$(grep -c 'stage=install.*rollback=none' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "lock refusal audited as confirmed no-op" yes yes || check "lock refusal audited as confirmed no-op" yes no
+kill "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true
+run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "deploy after lock release succeeded" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" = 1 ] \
+  && check "exactly one deploy logged OK" 1 1 || check "exactly one deploy logged OK" 1 0
+check "no run dirs left after cleanup" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+
+echo "== T20: invalid SSH_TRANSPORT is rejected before build or any remote call =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+SSH_TRANSPORT=bogus run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "live run exit code" 2 $RC
+check "live run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "live run left no deploy.log" no "$( [ -f "$FAKE_ROOT/deploy.log" ] && echo yes || echo no )"
+rm -f "$FAKE_ROOT/cargo_calls"
+SSH_TRANSPORT=bogus run_deploy NEWBIN "$MERGED_SHA" --dry-run >/dev/null 2>&1
+RC=$?
+check "dry-run exit code" 2 $RC
+check "dry-run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run left the service running" active "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T21: staging chmod failure aborts before any transfer =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo active > "$FAKE_ROOT/svc_state"
+STUB_CHMOD_FAIL=1 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "nothing staged when chmod fails" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped" active "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy FAILED stage=transfer' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "chmod failure recorded as transfer failure" yes yes || check "chmod failure recorded as transfer failure" yes no
+
+echo "== T22: concurrent deploys to the same target serialize via the keyed lock =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/deactivate_delay"   # deploy A's drain polls slowly, holding the lock
+export DRAIN_TIMEOUT_SECS_OVERRIDE=10
+run_deploy NEWBIN "$MERGED_SHA" > "$FAKE_ROOT/a.log" 2>&1 &
+A_PID=$!
+sleep 1
+REMOTE_STAGING_ROOT="$FAKE_ROOT/stagingB" run_deploy NEWBIN "$MERGED_SHA" > "$FAKE_ROOT/b.log" 2>&1
+B_RC=$?
+wait "$A_PID"
+A_RC=$?
+unset DRAIN_TIMEOUT_SECS_OVERRIDE
+check "first deploy succeeded" 0 $A_RC
+check "second deploy refused (lock held)" 1 $B_RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" = 1 ] \
+  && check "exactly one deploy logged OK" 1 1 || check "exactly one deploy logged OK" 1 0
+[ "$(grep -c 'deploy FAILED stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "refusal recorded as install failure" yes yes || check "refusal recorded as install failure" yes no
+check "competing deploy used a different staging root" yes "$( [ -d "$FAKE_ROOT/stagingB" ] && echo yes || echo no )"
+
+echo "== T23: interruption just before the final rename leaves an executable live =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+STUB_FAIL_MV_T=1 run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+RC=$?
+check "exit code" 1 $RC
+check "live binary still the old one" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "live binary still executable" yes "$( [ -x "$FAKE_ROOT/opt/snap/snap-log-forwarder" ] && echo yes || echo no )"
+check "backup .prev exists with old content" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev" 2>/dev/null || echo MISSING)"
+check "no prepared temp file left behind" 0 "$(find "$FAKE_ROOT/opt/snap" -name '.snap-log-forwarder.prep.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "rollback restored the service" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T24: ambiguous installer crash retains staging and audits rollback=unknown =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(STUB_CRASH_INSTALL=1 run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+[ "$(grep -c 'stage=install' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "failure recorded at install stage" yes yes || check "failure recorded at install stage" yes no
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "staging retained on unknown outcome" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "staged binary evidence survives" yes "$(find "$FAKE_ROOT/staging" -name 'snap-log-forwarder.new' 2>/dev/null | head -1 | grep -q . && echo yes || echo no)"
+check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T25: zero exit without a valid success marker is NOT success =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(STUB_SILENT_INSTALL=1 run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+[ "$(grep -c 'stage=install.*rollback=unknown' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)" -ge 1 ] \
+  && check "audited FAILED rollback=unknown" yes yes || check "audited FAILED rollback=unknown" yes no
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+check "staging retained on unknown outcome" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T26: inherited lock override / sentinel variables are rejected =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap" "$FAKE_ROOT/opt/snap/staging"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+for _v in SNAP_DEPLOY_LOCK_DIR SNAP_DEPLOY_LOCKED SNAP_DEPLOY_TEST_MODE; do
+  OUT="$(env "$_v"=whatever INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$DEPLOY_DIR/install.sh" abc123 2>&1)"; RC=$?
+  check "$_v rejected (exit 1)" 1 $RC
+  case "$OUT" in *"cannot be redirected"*) check "$_v rejection message" yes yes ;; *) check "$_v rejection message" yes no ;; esac
+  check "$_v left service running" running "$(cat "$FAKE_ROOT/svc_state")"
+  check "$_v left live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+done
+
+echo "== T27: stale .prev sharing the live inode does not block the next backup =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+# residue of a run killed between backup and rename: .prev is a hard link to
+# the SAME inode as live; mv refuses same-file moves unless it is cleared first
+ln "$FAKE_ROOT/opt/snap/snap-log-forwarder" "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev"
+echo running > "$FAKE_ROOT/svc_state"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check ".prev holds the old build" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
+check "deploy logged OK" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+
+echo "== T28: PREBUILT_BIN with a manifest bound to the wrong SHA is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+sed -i.bak "s|^GIT_SHA=.*|GIT_SHA=0000000000000000000000000000000000000000|" "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 2 $RC
+case "$OUT" in *"does not match the deploy SHA"*) check "names the SHA mismatch" yes yes ;; *) check "names the SHA mismatch" yes no ;; esac
+check "no cargo build in prebuilt mode" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T29: PREBUILT_BIN whose digest does not match the manifest is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+printf 'TAMPERED' >> "$FAKE_ROOT/artifact"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 2 $RC
+case "$OUT" in *"does not match manifest ARTIFACT_SHA256"*) check "names the digest mismatch" yes yes ;; *) check "names the digest mismatch" yes no ;; esac
+check "service never stopped" running "$(cat "$FAKE_ROOT/svc_state")"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T30: PREBUILT_BIN with a non-x86-64 architecture is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+sed -i.bak "s|^ARCH=.*|ARCH=aarch64|" "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "manifest aarch64 refused (exit 2)" 2 $RC
+case "$OUT" in *"ARCH must be x86-64"*) check "names the arch problem" yes yes ;; *) check "names the arch problem" yes no ;; esac
+# Manifest claims x86-64 but the artifact itself is not: the file(1) check must
+# catch it even when the manifest lies.
+mk_prebuilt
+STUB_FILE_OUT="ELF 64-bit LSB pie executable, ARM aarch64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+check "lying manifest + arm64 ELF refused" 2 $?
+mk_prebuilt
+STUB_FILE_OUT="Mach-O 64-bit executable arm64" run_deploy '' "$MERGED_SHA" >/dev/null 2>&1
+check "non-ELF artifact refused" 2 $?
+# Real file(1), no stub: a TEXT file whose NAME contains "ELF x86-64" must be
+# refused — file -b reports content, so the filename cannot spoof the check.
+# The digest is rebound to the spoof file so the arch check is what fires.
+mk_prebuilt
+printf 'this is definitely not an ELF binary' > "$FAKE_ROOT/ELF-x86-64-spoof"
+_spoof_sum="$(shasum -a 256 "$FAKE_ROOT/ELF-x86-64-spoof" | awk '{print $1}')"
+sed -i.bak "s|^ARTIFACT_SHA256=.*|ARTIFACT_SHA256=$_spoof_sum|" "$FAKE_ROOT/manifest"
+OUT="$(PREBUILT_BIN="$FAKE_ROOT/ELF-x86-64-spoof"; unset STUB_FILE_OUT; run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "filename spoof (text file, real file(1)) refused" 2 $RC
+case "$OUT" in *"not an ELF 64-bit"*) check "names the ELF problem" yes yes ;; *) check "names the ELF problem" yes no ;; esac
+check "service never stopped across arch refusals" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T31: PREBUILT_BIN without a usable manifest is refused =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+OUT="$(unset PREBUILT_MANIFEST; run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "no manifest env: exit 2" 2 $RC
+case "$OUT" in *"requires PREBUILT_MANIFEST"*) check "names the missing manifest" yes yes ;; *) check "names the missing manifest" yes no ;; esac
+rm -f "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "missing manifest file: exit 2" 2 $RC
+case "$OUT" in *"PREBUILT_MANIFEST not found"*) check "names the missing file" yes yes ;; *) check "names the missing file" yes no ;; esac
+mk_prebuilt
+ln -s "$FAKE_ROOT/artifact" "$FAKE_ROOT/artifact.link"
+OUT="$(PREBUILT_BIN="$FAKE_ROOT/artifact.link" run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "symlinked artifact: exit 2" 2 $RC
+case "$OUT" in *"symlink"*) check "names the symlink refusal" yes yes ;; *) check "names the symlink refusal" yes no ;; esac
+mk_prebuilt
+echo 'EVIL=1' >> "$FAKE_ROOT/manifest"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "unknown manifest key refused (exit 2)" 2 $RC
+case "$OUT" in *"not allowed"*) check "names the unknown key" yes yes ;; *) check "names the unknown key" yes no ;; esac
+check "service never stopped on manifest refusals" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T32: PREBUILT_BIN dry-run verifies without any SSH/transport call =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
+  run_deploy '' "$MERGED_SHA" --dry-run >/dev/null 2>&1
+RC=$?
+check "dry-run exit code" 0 $RC
+check "dry-run made zero gcloud/IAP calls" 0 "$(cat "$FAKE_ROOT/gcloud_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run invoked no cargo" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run staged nothing" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "dry-run left the service running" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T33: PREBUILT_BIN happy path transfers the verified artifact =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is the prebuilt artifact" "$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
+check "local build skipped" 0 "$(cat "$FAKE_ROOT/cargo_calls" 2>/dev/null | wc -l | tr -d ' ')"
+case "$OUT" in *"local build and tests SKIPPED"*) check "skip disclosed in output" yes yes ;; *) check "skip disclosed in output" yes no ;; esac
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"PREBUILT_BIN mode"*"rollback=none"*) check "audit records prebuilt mode + rollback=none" yes yes ;; *) check "audit records prebuilt mode + rollback=none" yes no ;; esac
+
+echo "== T34: PREBUILT_BIN health-check failure rolls back to the previous binary =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+touch "$FAKE_ROOT/health_fail"
+mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+check "rolled back to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "service running after rollback" running "$(cat "$FAKE_ROOT/svc_state")"
+case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy FAILED stage=install"*"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
+
+echo "== T36: replacing the original artifact after snapshotting cannot affect the transfer =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+_expected_sum="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+OUT="$(STUB_TAMPER_ORIGINAL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 0 $RC
+check "live binary is the SNAPSHOT content, not the tampered original" "$_expected_sum" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+check "original artifact was actually tampered mid-run" TAMPERED-AFTER-SNAPSHOT "$(cat "$FAKE_ROOT/artifact")"
+check "no false success (audit rollback=none)" 1 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+
+echo "== T35: PREBUILT_BIN ambiguous installer outcome retains staging, audits unknown =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+mk_prebuilt
+OUT="$(STUB_CRASH_INSTALL=1 run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "exit code" 1 $RC
+case "$OUT" in *"retaining remote staging"*) check "retention warning emitted" yes yes ;; *) check "retention warning emitted" yes no ;; esac
+check "no false success logged" 0 "$(grep -c 'deploy OK' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "audited rollback=unknown" 1 "$(grep -c 'stage=install.*rollback=unknown' "$FAKE_ROOT/deploy.log" 2>/dev/null || true)"
+check "staging retained for inspection" 1 "$(find "$FAKE_ROOT/staging" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+check "live binary untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
+echo "== T37: ELF header type gate rejects objects/libs, accepts executables =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+# 1) x86-64 relocatable object (ET_REL): header bytes are authoritative even
+#    when file(1) would describe it generically.
+FIX_ETYPE=1 FIX_FILE_OUT="ELF 64-bit LSB relocatable, x86-64, version 1 (SYSV)" mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_REL .o refused (exit 2)" 2 $RC
+case "$OUT" in *"relocatable object"*) check "names the object problem" yes yes ;; *) check "names the object problem" yes no ;; esac
+check "nothing transferred for .o" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+# 2) x86-64 shared library (ET_DYN without PT_INTERP)
+FIX_ETYPE=3 FIX_INTERP=0 FIX_FILE_OUT="ELF 64-bit LSB shared object, x86-64, version 1 (SYSV)" mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_DYN shared object refused (exit 2)" 2 $RC
+case "$OUT" in *"shared library, not a PIE"*) check "names the shared-object problem" yes yes ;; *) check "names the shared-object problem" yes no ;; esac
+check "nothing transferred for .so" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+# 3) plain ET_EXEC x86-64 executable: accepted
+FIX_ETYPE=2 FIX_INTERP=0 FIX_FILE_OUT="ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked" mk_prebuilt
+_exp="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "ET_EXEC accepted (exit 0)" 0 $RC
+check "ET_EXEC installed live" "$_exp" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+# 4) x86-64 PIE (ET_DYN + PT_INTERP): accepted
+mk_prebuilt
+_exp="$(shasum -a 256 "$FAKE_ROOT/artifact" | awk '{print $1}')"
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "PIE accepted (exit 0)" 0 $RC
+check "PIE installed live" "$_exp" "$(shasum -a 256 "$FAKE_ROOT/opt/snap/snap-log-forwarder" | awk '{print $1}')"
+# 5) wrong architecture in the header (aarch64=183) with a lying file(1):
+#    the header machine field must catch it.
+FIX_MACHINE=183 mk_prebuilt
+OUT="$(run_deploy '' "$MERGED_SHA" 2>&1)"; RC=$?
+check "aarch64 header refused despite file(1) lie (exit 2)" 2 $RC
+case "$OUT" in *"not x86-64"*) check "names the machine problem" yes yes ;; *) check "names the machine problem" yes no ;; esac
+check "nothing transferred for wrong arch" 0 "$(find "$FAKE_ROOT/staging" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "service never stopped across ELF-type cases" running "$(cat "$FAKE_ROOT/svc_state")"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

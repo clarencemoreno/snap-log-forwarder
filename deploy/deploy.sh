@@ -4,8 +4,19 @@
 # Usage: deploy/deploy.sh <sha> [--dry-run]
 #
 # Required environment:
-#   TRADER_HOST          user@host of the runtime VM (internal VPC IP)
+#   TRADER_HOST          runtime VM: user@host (SSH transport) or GCE
+#                        instance name (GCP_IAP transport)
 # Environment (defaults):
+#   SSH_TRANSPORT        ssh (default) | gcp_iap — how to reach TRADER_HOST
+#   GCP_PROJECT          required when SSH_TRANSPORT=gcp_iap
+#   GCP_ZONE             required when SSH_TRANSPORT=gcp_iap
+#   REMOTE_SUDO          prefix for privileged ops on the runtime VM
+#                        (e.g. 'sudo -n'); empty = run install.sh directly
+#   REMOTE_STAGING_ROOT  user-writable staging root on the runtime VM
+#                        (default: /tmp/snap-deploy-staging)
+#                        (The install lock is managed entirely by install.sh
+#                        in a fixed, administrator-owned directory keyed by the
+#                        canonical live path; deploy.sh cannot redirect it.)
 #   REPO_DIR             repo to deploy from            (default: repo containing this script)
 #   SERVICE_NAME         systemd service name           (default: snap-log-forwarder)
 #   INSTALL_DIR          install dir on runtime VM      (default: /opt/snap)
@@ -14,6 +25,14 @@
 #   HEALTH_CHECK_SECS    max wait for health check      (default: 15)
 #   HEALTH_CHECK_CMD     health check shell command     (default: systemctl is-active)
 #   DEPLOY_LOG           audit log path                 (default: $REPO_DIR/deploy.log)
+#   PREBUILT_BIN         opt-in: path to a prebuilt target-architecture
+#                        artifact. When set, the local build is skipped (logged
+#                        loudly) and this file is used after manifest + ELF +
+#                        digest verification. Default: empty = local build.
+#   PREBUILT_MANIFEST    required with PREBUILT_BIN: KEY=VALUE trusted build
+#                        manifest binding the full merged SHA to the artifact
+#                        SHA-256 and the Linux x86-64 architecture (producer:
+#                        deploy/make-build-manifest.sh on the builder).
 #
 # Security notes:
 #   - The SHA must be an ancestor of origin/main; unmerged commits are refused.
@@ -23,9 +42,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(dirname "$SCRIPT_DIR")}"
 TRADER_HOST="${TRADER_HOST:-}"
+SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}"
+GCP_PROJECT="${GCP_PROJECT:-}"
+GCP_ZONE="${GCP_ZONE:-}"
+REMOTE_SUDO="${REMOTE_SUDO:-}"
 SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
 BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
+PREBUILT_BIN="${PREBUILT_BIN:-}"
+PREBUILT_MANIFEST="${PREBUILT_MANIFEST:-}"
 DRAIN_TIMEOUT_SECS="${DRAIN_TIMEOUT_SECS:-30}"
 HEALTH_CHECK_SECS="${HEALTH_CHECK_SECS:-15}"
 HEALTH_CHECK_CMD="${HEALTH_CHECK_CMD:-systemctl is-active --quiet $SERVICE_NAME}"
@@ -39,6 +64,29 @@ sha256_file() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+# ---- remote transport ----
+# Two transports reach the runtime VM. `ssh` assumes plain OpenSSH; `gcp_iap`
+# tunnels through Identity-Aware Proxy via the gcloud CLI, which is the only
+# route when external SSH is firewalled off. TRADER_HOST is a user@host for
+# ssh and a bare GCE instance name for gcp_iap.
+remote_run() {
+  case "$SSH_TRANSPORT" in
+    ssh)     ssh "$TRADER_HOST" "$1" ;;
+    gcp_iap) gcloud compute ssh "$TRADER_HOST" --project="$GCP_PROJECT" \
+               --zone="$GCP_ZONE" --tunnel-through-iap --command "$1" ;;
+    *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
+  esac
+}
+
+remote_copy() {
+  case "$SSH_TRANSPORT" in
+    ssh)     scp -q "$1" "$TRADER_HOST:$2" ;;
+    gcp_iap) gcloud compute scp "$1" "$TRADER_HOST:$2" --project="$GCP_PROJECT" \
+               --zone="$GCP_ZONE" --tunnel-through-iap ;;
+    *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
+  esac
+}
+
 # ---- arguments ----
 [ $# -ge 1 ] || die "usage: deploy.sh <sha> [--dry-run]"
 SHA="$1"; shift
@@ -50,6 +98,15 @@ for arg in "$@"; do
   esac
 done
 [ -n "$TRADER_HOST" ] || die "TRADER_HOST is required"
+case "$SSH_TRANSPORT" in
+  ssh) ;;
+  gcp_iap)
+    [ -n "$GCP_PROJECT" ] || die "GCP_PROJECT is required when SSH_TRANSPORT=gcp_iap"
+    [ -n "$GCP_ZONE" ] || die "GCP_ZONE is required when SSH_TRANSPORT=gcp_iap"
+    command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found on this machine"
+    ;;
+  *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
+esac
 
 # ---- provenance gate: refuse anything not on origin/main ----
 git -C "$REPO_DIR" fetch -q origin
@@ -59,19 +116,126 @@ if ! git -C "$REPO_DIR" merge-base --is-ancestor "$SHA" origin/main; then
 fi
 log "SHA $SHA verified on origin/main"
 
-# ---- clean build from an archive of the SHA (working tree untouched) ----
-BUILD_DIR="$(mktemp -d)"
-trap 'rm -rf "$BUILD_DIR"' EXIT
-git -C "$REPO_DIR" archive "$SHA" | tar -x -C "$BUILD_DIR"
+# ---- artifact selection: local build (default) or verified prebuilt ----
+# ELF header type gate: parse the header bytes directly (od, portable).
+# Accepts ELF64 x86-64 ET_EXEC; accepts ET_DYN only with a PT_INTERP program
+# header (PIE executable); rejects ET_REL and interpreter-less ET_DYN.
+elf_le() { # elf_le <file> <offset> <nbytes> -> little-endian integer
+  local hx
+  hx="$(od -An -tx1 -j"$2" -N"$3" -- "$1" | tr -d ' \n')"
+  [ -n "$hx" ] || return 1
+  local v="" i
+  for (( i=$(( ${#hx} / 2 )); i>0; i-- )); do v="$v${hx:$(( (i-1)*2 )):2}"; done
+  printf '%s' "$((16#$v))"
+}
+elf_gate() {
+  local f="$1" hdr class etype machine phoff phentsize phnum i hx
+  hdr="$(od -An -tx1 -j0 -N64 -- "$f" | tr -d ' \n')"
+  [ "${#hdr}" -ge 128 ] || die "artifact too short to be an ELF header"
+  class="${hdr:8:2}"
+  [ "$class" = "02" ] || die "artifact is not ELF64 (class byte $class)"
+  etype="$(elf_le "$f" 16 2)" || die "cannot read ELF e_type"
+  machine="$(elf_le "$f" 18 2)" || die "cannot read ELF e_machine"
+  [ "$machine" = 62 ] || die "ELF machine is $machine, not x86-64 (62)"
+  case "$etype" in
+    2) return 0 ;;  # ET_EXEC: a runnable executable
+    3) ;;           # ET_DYN: acceptable only as a PIE (PT_INTERP required)
+    1) die "ELF type ET_REL (relocatable object) is not a runnable binary" ;;
+    *) die "ELF type $etype is neither ET_EXEC nor ET_DYN" ;;
+  esac
+  phoff="$(elf_le "$f" 32 8)"; phentsize="$(elf_le "$f" 54 2)"; phnum="$(elf_le "$f" 56 2)"
+  if [ "$phnum" -lt 1 ] || [ "$phentsize" -lt 4 ]; then
+    die "ET_DYN artifact without PT_INTERP is a shared library, not a PIE executable"
+  fi
+  [ "$phnum" -lt 1024 ] || die "ET_DYN artifact has implausible program headers (phnum=$phnum)"
+  for (( i=0; i<phnum; i++ )); do
+    hx="$(od -An -tx1 -j"$((phoff + i * phentsize))" -N4 -- "$f" | tr -d ' \n')"
+    [ "${hx:0:2}" = "03" ] && return 0   # p_type == PT_INTERP
+  done
+  die "ET_DYN artifact without PT_INTERP is a shared library, not a PIE executable"
+}
 
-log "running tests at $SHA"
-( cd "$BUILD_DIR" && cargo test -- --test-threads=1 )
-log "building release at $SHA"
-( cd "$BUILD_DIR" && cargo build --release )
+# PREBUILT_BIN is opt-in for target-architecture builds (e.g. an amd64 builder
+# feeding an amd64 runtime). The artifact must be bound by a trusted manifest
+# to the exact merged SHA, its SHA-256, and the Linux x86-64 architecture;
+# the manifest alone is not trusted — a private snapshot of the artifact is
+# taken FIRST (umask 077, mktemp -d), the snapshot's own bytes are hashed and
+# checked with file(1) (-b: content only, never the filename, so a file named
+# "...ELF x86-64..." cannot fool the check), and the verified immutable
+# snapshot copy is what gets uploaded — the original path is never reopened
+# after the snapshot (no TOCTOU window).
+verify_prebuilt() {
+  [ -n "$PREBUILT_MANIFEST" ] || die "PREBUILT_BIN requires PREBUILT_MANIFEST (trusted build manifest)"
+  [ -f "$PREBUILT_BIN" ] || die "PREBUILT_BIN not found: $PREBUILT_BIN"
+  [ -L "$PREBUILT_BIN" ] && die "PREBUILT_BIN is a symlink; refusing"
+  [ -f "$PREBUILT_MANIFEST" ] || die "PREBUILT_MANIFEST not found: $PREBUILT_MANIFEST"
+  [ -L "$PREBUILT_MANIFEST" ] && die "PREBUILT_MANIFEST is a symlink; refusing"
 
-BIN="$BUILD_DIR/target/release/$BINARY_NAME"
-[ -f "$BIN" ] || die "release binary not found at $BIN"
-SUM="$(sha256_file "$BIN")"
+  # Private snapshot: validate and upload EXACTLY these bytes.
+  SNAP_OLD_UMASK="$(umask)"; umask 077
+  SNAP_DIR="$(mktemp -d)"
+  cp "$PREBUILT_BIN" "$SNAP_DIR/$BINARY_NAME"
+  cp "$PREBUILT_MANIFEST" "$SNAP_DIR/manifest.env"
+  umask "$SNAP_OLD_UMASK"
+  SNAP_BIN="$SNAP_DIR/$BINARY_NAME"
+  SNAP_MANIFEST="$SNAP_DIR/manifest.env"
+  trap 'rm -rf "$SNAP_DIR"' EXIT
+
+  m_sha=""; m_sum=""; m_arch=""; m_os=""
+  PREV_SHA=""; PREV_SUM=""; PREV_ARCH=""; PREV_OS=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      GIT_SHA=*)        m_sha=${line#GIT_SHA=};        [ -z "$PREV_SHA" ] || die "duplicate GIT_SHA in manifest"; PREV_SHA=1 ;;
+      ARTIFACT_SHA256=*) m_sum=${line#ARTIFACT_SHA256=}; [ -z "$PREV_SUM" ] || die "duplicate ARTIFACT_SHA256 in manifest"; PREV_SUM=1 ;;
+      ARCH=*)           m_arch=${line#ARCH=};          [ -z "$PREV_ARCH" ] || die "duplicate ARCH in manifest"; PREV_ARCH=1 ;;
+      OS=*)             m_os=${line#OS=};              [ -z "$PREV_OS" ] || die "duplicate OS in manifest"; PREV_OS=1 ;;
+      RUSTC=*|CARGO=*|BUILDER=*|BUILT_AT=*|TESTS=*|BUILD_ELAPSED_S=*|TEST_ELAPSED_S=*) : ;;
+      *) die "manifest line not allowed in a trusted manifest: $line" ;;
+    esac
+  done < "$SNAP_MANIFEST"
+
+  [ -n "$m_sha" ] || die "manifest is missing GIT_SHA"
+  printf '%s' "$m_sha" | grep -Eq '^[0-9a-f]{40}$' || die "manifest GIT_SHA is not a full 40-hex commit SHA"
+  FULL_SHA="$(git -C "$REPO_DIR" rev-parse "${SHA}^{commit}")"
+  [ "$FULL_SHA" = "$m_sha" ] || die "manifest GIT_SHA ($m_sha) does not match the deploy SHA ($FULL_SHA)"
+  [ -n "$m_sum" ] || die "manifest is missing ARTIFACT_SHA256"
+  printf '%s' "$m_sum" | grep -Eq '^[0-9a-f]{64}$' || die "manifest ARTIFACT_SHA256 is not a 64-hex digest"
+  [ "$m_arch" = "x86-64" ] || die "manifest ARCH must be x86-64 (got '$m_arch')"
+  [ "$m_os" = "Linux" ] || die "manifest OS must be Linux (got '$m_os')"
+
+  SUM="$(sha256_file "$SNAP_BIN")"
+  [ "$SUM" = "$m_sum" ] || die "artifact sha256 ($SUM) does not match manifest ARTIFACT_SHA256 ($m_sum)"
+  # -b reports the CONTENT only; a filename containing "ELF x86-64" cannot
+  # satisfy this check.
+  FILE_OUT="$(LC_ALL=C file -b -- "$SNAP_BIN")"
+  case "$FILE_OUT" in "ELF 64-bit"*) ;; *) die "PREBUILT_BIN is not an ELF 64-bit binary: $FILE_OUT" ;; esac
+  case "$FILE_OUT" in *x86-64*) ;; *) die "PREBUILT_BIN architecture is not x86-64: $FILE_OUT" ;; esac
+  # file(1) strings can be stubbed, truncated, or generic — the ELF header
+  # bytes are authoritative. Accept only ET_EXEC, or ET_DYN with a PT_INTERP
+  # program header (a PIE executable); reject ET_REL objects and DYN shared
+  # libraries, which are not runnable binaries.
+  elf_gate "$SNAP_BIN"
+}
+
+if [ -n "$PREBUILT_BIN" ]; then
+  verify_prebuilt
+  BIN="$SNAP_BIN"
+  log "PREBUILT_BIN mode: local build and tests SKIPPED; artifact=$PREBUILT_BIN manifest=$PREBUILT_MANIFEST sha256=$SUM"
+else
+  # ---- clean build from an archive of the SHA (working tree untouched) ----
+  BUILD_DIR="$(mktemp -d)"
+  trap 'rm -rf "$BUILD_DIR"' EXIT
+  git -C "$REPO_DIR" archive "$SHA" | tar -x -C "$BUILD_DIR"
+
+  log "running tests at $SHA"
+  ( cd "$BUILD_DIR" && cargo test -- --test-threads=1 )
+  log "building release at $SHA"
+  ( cd "$BUILD_DIR" && cargo build --release )
+
+  BIN="$BUILD_DIR/target/release/$BINARY_NAME"
+  [ -f "$BIN" ] || die "release binary not found at $BIN"
+  SUM="$(sha256_file "$BIN")"
+fi
 log "binary sha256: $SUM"
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -80,31 +244,67 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # ---- transfer + verified install on the runtime VM ----
-# Per-run staging directory: concurrent deploys never share or overwrite artifacts.
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-REMOTE_STAGING="$INSTALL_DIR/staging/$RUN_ID"
+# Staging is created privately on the remote: the base is owner-checked and
+# must not be a symlink, permissions are 0700 (umask 077), and each run gets
+# a unique mktemp directory. The install lock is owned by install.sh (a fixed,
+# administrator-owned dir keyed by a hash of the canonical live path) — the
+# orchestrator never names or redirects the lock. The run directory is removed
+# only when the install outcome is CONFIRMED; an ambiguous outcome retains it
+# for manual inspection.
+REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-/tmp/snap-deploy-staging}"
+REMOTE_STAGING=""
 
-fail_stage() { log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1; }
+fail_stage() { # confirmed failure at stage $1: clean partial staging, audit, exit
+  if [ -n "$REMOTE_STAGING" ]; then
+    remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+  fi
+  log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1
+}
 
-ssh "$TRADER_HOST" "mkdir -p '$REMOTE_STAGING'" || fail_stage transfer
-scp -q "$BIN" "$TRADER_HOST:$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
+REMOTE_STAGING="$(remote_run "umask 077
+if [ -L '$REMOTE_STAGING_ROOT' ]; then echo 'deploy: staging root is a symlink; refusing' >&2; exit 1; fi
+mkdir -p '$REMOTE_STAGING_ROOT' || exit 1
+owner=\$(stat -c %u '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %u '$REMOTE_STAGING_ROOT')
+[ \"\$owner\" = \"\$(id -u)\" ] || { echo 'deploy: staging root not owned by the deploy user; refusing' >&2; exit 1; }
+chmod 700 '$REMOTE_STAGING_ROOT' || { echo 'deploy: cannot chmod staging root to 0700; refusing' >&2; exit 1; }
+mode=\$(stat -c %a '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %Lp '$REMOTE_STAGING_ROOT')
+[ \"\$mode\" = \"700\" ] || { echo \"deploy: staging root mode is '\$mode', expected 700; refusing\" >&2; exit 1; }
+mktemp -d '$REMOTE_STAGING_ROOT/run.XXXXXXXX'")" || fail_stage transfer
+[ -n "$REMOTE_STAGING" ] || fail_stage transfer
+
+remote_copy "$BIN" "$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
 printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
-  ssh "$TRADER_HOST" "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
-scp -q "$SCRIPT_DIR/install.sh" "$TRADER_HOST:$REMOTE_STAGING/install.sh" || fail_stage transfer
+  remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
+remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage transfer
 
-# Installs are serialized with a remote lock so two deploys never swap at once.
-REMOTE_OUT="$(ssh "$TRADER_HOST" \
-  "SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' \
-   SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS' \
-   HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD' \
-   flock -n '$INSTALL_DIR/.install.lock' bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+# install.sh acquires the canonical install lock itself and holds it through
+# validation, preparation, swap, health check, and rollback.
+REMOTE_OUT="$(remote_run "
+export SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO'
+export SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS'
+export HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD'
+bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
 echo "$REMOTE_OUT"
 
 # Parse only the exact, allow-listed result marker; anything else is unknown.
 MARKER="$(printf '%s\n' "$REMOTE_OUT" | grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' | tail -n 1 || true)"
 if [ -n "$MARKER" ]; then ROLLBACK="${MARKER#INSTALL_RESULT rollback=}"; else ROLLBACK=unknown; fi
 
-if [ "$RC" = 0 ]; then
+# Clean the per-run staging dir ONLY when the outcome is confirmed (install.sh
+# printed its result marker, or the failure happened at a pre-install stage).
+# After an ambiguous failure — crash, disconnect, killed installer — there is
+# no marker: retain the staging dir for manual inspection and audit
+# rollback=unknown rather than deleting evidence or claiming success.
+if [ -n "$MARKER" ]; then
+  remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+else
+  echo "deploy: outcome unknown (no result marker); retaining remote staging '$REMOTE_STAGING' for manual inspection" >&2
+fi
+
+# Success requires BOTH a zero exit and the exact success marker
+# (rollback=none). A zero exit with no valid marker is NOT success: the
+# outcome is unknown, the audit says so, and staging is retained above.
+if [ "$RC" = 0 ] && [ "$ROLLBACK" = none ]; then
   log "deploy OK sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"
 else
   log "deploy FAILED stage=install sha=$SHA checksum=$SUM operator=$(whoami) rollback=$ROLLBACK"

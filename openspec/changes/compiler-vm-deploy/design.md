@@ -6,7 +6,7 @@ Two Linux VMs on GCP: a compiler VM (4 vCPU, build + test + staging) and a trade
 
 ## Decision
 
-**No GA for deployment. Deploy from the compiler VM using `deploy.sh` + `install.sh` over internal VPC SSH.** GA remains available only for pull-request checks, as a separate, later decision (see `typed-error-classification` and the deferred CI workflow).
+**No GA for deployment. Deploy from the compiler VM using `deploy.sh` + `install.sh`; the transport is the IAP tunnel (`gcloud compute ssh/scp --tunnel-through-iap`) — the runtime VM has no reachable plain SSH. Internal VPC SSH remains a sanctioned route only where the network topology actually provides it (see the spec).** GA remains available only for pull-request checks, as a separate, later decision (see `typed-error-classification` and the deferred CI workflow).
 
 ## Alternatives considered (and why each is deferred, not ignored)
 
