@@ -67,37 +67,59 @@ read_env_snapshot() { # $1 = path → ENV_SNAPSHOT; nonzero if unreadable
   return 0
 }
 
-validate_snapshot() { # validates $ENV_SNAPSHOT as data; prints key names only
-  missing=""; legacy=""; dup=""; badval=""; unknown=""; n=""; existing_proj=""; k=""
-  for k in $STAGE_KEYS; do
-    if ! printf '%s\n' "$ENV_SNAPSHOT" | grep -q "^${k}=."; then missing="$missing $k"; fi
-    n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
-    if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
-  done
-  for k in $LEGACY_KEYS; do
-    if printf '%s\n' "$ENV_SNAPSHOT" | grep -q "^${k}="; then legacy="$legacy $k"; fi
-    n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
-    if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
-  done
-  # Allowed-keys check: any assignment key outside the six contract keys and
-  # the named legacy keys is rejected (names only).
-  for k in $(printf '%s\n' "$ENV_SNAPSHOT" | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u); do
-    case " $STAGE_KEYS $LEGACY_KEYS " in
-      *" $k "*) ;;
-      *) unknown="$unknown $k" ;;
+validate_snapshot() { # validates $ENV_SNAPSHOT as data; prints key names/line numbers only
+  missing=""; legacy=""; dup=""; badval=""; unknown=""; malformed=""; n=""; k=""; v=""; line=""
+  # Strict canonical EnvironmentFile subset, parsed as data (never sourced):
+  # blank lines, column-0 comments, and canonical KEY=VALUE assignments only.
+  # An assignment is canonical when the key matches [A-Za-z_][A-Za-z0-9_]*
+  # with NO whitespace anywhere around '=' and the value is non-empty with no
+  # whitespace at all. Anything else — indented assignments, 'KEY = value',
+  # quoted values, trailing-space variants — is a malformed data error,
+  # reported by line number; line content (possibly a conflicting secret)
+  # is never printed.
+  local ln_no=0
+  while IFS= read -r line; do
+    ln_no=$((ln_no + 1))
+    case "$line" in
+      "") continue ;;
+      \#*) continue ;;
     esac
+    if ! printf '%s\n' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]+$'; then
+      malformed="$malformed line$ln_no"
+      continue
+    fi
+    k="${line%%=*}"; v="${line#*=}"
+    case " $STAGE_KEYS " in
+      *" $k "*)
+        n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
+        if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
+        case "$k" in
+          SINK_PROVIDER) [ "$v" = "gcp" ] || badval="$badval $k" ;;
+          GCL_PROJECT_ID) [ "$v" = "$GCL_PROJECT_ID" ] || badval="$badval $k" ;;
+        esac
+        ;;
+      *)
+        # Allowed-keys check: anything outside the six contract keys and the
+        # named legacy keys is rejected (names only).
+        case " $LEGACY_KEYS " in
+          *" $k "*) legacy="$legacy $k" ;;
+          *) unknown="$unknown $k" ;;
+        esac
+        n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
+        if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
+        ;;
+    esac
+  done <<< "$ENV_SNAPSHOT"
+  for k in $STAGE_KEYS; do
+    if ! printf '%s\n' "$ENV_SNAPSHOT" | grep -q "^${k}=[^[:space:]]"; then missing="$missing $k"; fi
   done
-  if ! printf '%s\n' "$ENV_SNAPSHOT" | grep -q '^SINK_PROVIDER=gcp$'; then badval="$badval SINK_PROVIDER"; fi
-  existing_proj=$(printf '%s\n' "$ENV_SNAPSHOT" | grep "^GCL_PROJECT_ID=" | head -1 | cut -d= -f2- || true)
-  if [ -n "$existing_proj" ] && [ "$existing_proj" != "$GCL_PROJECT_ID" ]; then
-    badval="$badval GCL_PROJECT_ID"
-  fi
-  [ -z "$missing$legacy$dup$badval$unknown" ] && return 0
-  [ -n "$missing" ] && say "missing:${missing}" >&2
-  [ -n "$legacy" ]  && say "legacy keys present:${legacy}" >&2
-  [ -n "$dup" ]     && say "duplicate/conflicting:${dup}" >&2
-  [ -n "$unknown" ] && say "unknown keys present:${unknown}" >&2
-  [ -n "$badval" ]  && say "wrong or conflicting values:${badval}" >&2
+  [ -z "$missing$legacy$dup$badval$unknown$malformed" ] && return 0
+  [ -n "$missing" ]    && say "missing:${missing}" >&2
+  [ -n "$legacy" ]     && say "legacy keys present:${legacy}" >&2
+  [ -n "$dup" ]        && say "duplicate/conflicting:${dup}" >&2
+  [ -n "$badval" ]     && say "wrong or conflicting values:${badval}" >&2
+  [ -n "$unknown" ]    && say "unknown keys present:${unknown}" >&2
+  [ -n "$malformed" ]  && say "non-canonical lines (indented/whitespace-variant assignments refused):${malformed}" >&2
   return 1
 }
 
@@ -139,20 +161,23 @@ $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 0755 "$STATE_DIR/incoming"
 #    All I/O on the destination path is PRIVILEGED: a unique temp file is
 #    created with privileged mktemp (mode 0600 from creation) in the
 #    destination directory, filled via privileged tee, validated from a
-#    single privileged snapshot, and published with a same-directory hard
-#    link that refuses to replace an existing destination (no check-then-mv
-#    race). If a concurrent creator wins, its file is re-read and validated
-#    and ADOPTED when conforming — never clobbered. The file is never
-#    sourced; validation parses assignments as data.
+#    single privileged snapshot, and published with a same-directory
+#    'ln -T --' hard link (Debian/Linux target; NO plain-ln fallback, which
+#    could follow a symlink or write inside a directory) that refuses to
+#    replace an existing destination (no check-then-mv race). If publication
+#    loses a race, the winner is confirmed by an lstat-class check (regular,
+#    non-symlink) and re-read with privileged I/O; it is ADOPTED only when
+#    that check and its parsed-settings validation both pass — never clobbered.
+#    The file is never sourced; validation parses a strict canonical subset.
 ENV_TMP=""
 trap '[ -n "$ENV_TMP" ] && $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true' EXIT
 
 publish_no_clobber() { # $1 tmp, $2 dest → 0 published; nonzero if dest exists
-  # GNU ln -T treats the destination as a plain file; BSD ln refuses to
-  # overwrite without -f as well, so the guarded fallback is equivalent.
-  if $SUDO ln -T -- "$1" "$2" 2>/dev/null; then return 0; fi
-  if [ ! -e "$2" ] && $SUDO ln -- "$1" "$2" 2>/dev/null; then return 0; fi
-  return 1
+  # Debian/Linux target only: GNU ln -T treats the destination as a plain
+  # file and fails if ANYTHING (file, symlink, or directory) already exists
+  # there. There is deliberately NO plain-ln fallback: falling back could
+  # follow a symlink at the destination or write inside a directory.
+  $SUDO ln -T -- "$1" "$2" 2>/dev/null
 }
 
 if [ "$ENV_EXISTS" = 0 ]; then
@@ -181,17 +206,28 @@ EOF
     $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
     say "created env file $ENV_FILE (GCP sink contract; source file created on first write)"
   else
-    # Destination exists: a concurrent creator won. Re-read and validate the
-    # winner's file from a fresh snapshot; adopt it when conforming, refuse
-    # when not. Never clobber.
+    # Publication lost a race: something now exists at the destination. Confirm
+    # the winner with lstat-class checks (-L/-d do not follow symlinks), then
+    # re-read it with privileged I/O and adopt ONLY if it is a regular,
+    # non-symlink file whose parsed settings validate. Never follow a symlink,
+    # never write inside a directory, never clobber.
     $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true; ENV_TMP=""
+    if [ -L "$ENV_FILE" ]; then
+      fail "concurrent publish raced and $ENV_FILE is now a symlink — refusing; never following symlinks"
+    fi
+    if [ -d "$ENV_FILE" ]; then
+      fail "concurrent publish raced and $ENV_FILE is now a directory — refusing; never writing into directories"
+    fi
+    if [ ! -f "$ENV_FILE" ]; then
+      fail "concurrent publish raced and $ENV_FILE is now a non-regular file — refusing to adopt"
+    fi
     if ! read_env_snapshot "$ENV_FILE"; then
       fail "concurrent publish raced and $ENV_FILE is now unreadable — inspect before retrying"
     fi
     if ! validate_snapshot; then
       fail "concurrent winner's env file is invalid (key names above) — file preserved, not clobbered"
     fi
-    say "concurrent creator published a conforming $ENV_FILE — adopted; not clobbering"
+    say "concurrent creator published a conforming regular file $ENV_FILE — adopted; not clobbering"
   fi
 fi
 

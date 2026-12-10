@@ -166,12 +166,15 @@ metadata server, so the file holds no secret.
 - **THEN** the provisioner creates a unique temp file in the destination
   directory with **privileged `mktemp` (mode `0600` from creation)**, fills it
   through privileged I/O, validates the six contract settings from a single
-  privileged snapshot, and publishes it with a same-directory hard link
-  (`ln -T` with a guarded BSD fallback) that refuses to replace an existing
-  destination — never check-then-move
-- **AND** when a concurrent creator published first, the loser re-reads and
-  validates the winner's file and **adopts** it when conforming, or refuses
-  when not; nothing is ever clobbered
+  privileged snapshot, and publishes it with a same-directory `ln -T --`
+  hard link (Debian/Linux target; **no plain-`ln` fallback**, which could
+  follow a symlink or write inside a directory) that refuses to replace an
+  existing destination — never check-then-move
+- **AND** when publication loses a race, the loser confirms the winner with
+  lstat-class checks and re-reads it with privileged I/O, **adopting** it
+  only when it is a regular, non-symlink file whose parsed settings validate;
+  a symlink or directory destination is refused and never followed or written
+  into; nothing is ever clobbered
 - **AND** the JSONL source file need not exist for a valid configured service
   (a missing source is tolerated until it appears)
 - **AND** provisioning never starts or enables the service
@@ -181,9 +184,14 @@ metadata server, so the file holds no secret.
 - **WHEN** the EnvironmentFile destination exists (or is a symlink or
   directory — both refused before any mutation)
 - **THEN** the provisioner reads it ONCE with a privileged `cat` snapshot and
-  parses assignments as data (never sourcing the file): required keys,
-  uniqueness, allowed keys only, legacy sink keys rejected, `SINK_PROVIDER`
-  must be `gcp`, and the project must equal the requested one
+  parses it as a **strict canonical EnvironmentFile subset** (never sourcing
+  the file): blank lines, column-0 comments, and canonical `KEY=VALUE`
+  assignments only — **indented or whitespace-variant assignments (e.g.
+  `KEY = value`, quoted or trailing-space forms) are rejected as malformed
+  data errors reported by line number without printing line content** — plus
+  required keys, uniqueness (duplicate keys rejected), allowed keys only,
+  legacy sink keys rejected, `SINK_PROVIDER` must be `gcp`, and the project
+  must equal the requested one
 - **AND** an unreadable file fails the run before any directory or service
   mutation, with the file's mode and content preserved
 - **AND** on mismatch it lists only the key names needing repair, without

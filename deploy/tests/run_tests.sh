@@ -925,7 +925,7 @@ check "nothing transferred for wrong arch" 0 "$(find "$FAKE_ROOT/staging" -minde
 check "service never stopped across ELF-type cases" running "$(cat "$FAKE_ROOT/svc_state")"
 
 # ===================================================================
-# T38-T41: provision.sh — staging EnvironmentFile contract
+# T38-T47: provision.sh — staging EnvironmentFile contract
 # Stubbed sudo emulates root-only primitives (ownership intent is recorded
 # in the call log; the real root-ownership proof is the VM run recorded in
 # openspec tasks). systemctl is stubbed and records every invocation, so
@@ -961,6 +961,32 @@ case "$cmd" in
     done
     exit 0 ;;
   systemctl) echo "systemctl $*" >> "${FAKE_ROOT:?}/svc_calls"; exit 0 ;;
+  ln)
+    # GNU-faithful 'ln -T -- src dest': fails if ANYTHING already exists at
+    # the destination (file, symlink, or directory). provision.sh has no
+    # plain-ln fallback, so any other ln form is a harness error.
+    t=0; args=()
+    for x in "$@"; do
+      case "$x" in
+        -T) t=1 ;;
+        --) ;;
+        *) args+=("$x") ;;
+      esac
+    done
+    if [ "$t" != 1 ] || [ "${#args[@]}" != 2 ]; then
+      echo "stub sudo: only 'ln -T -- src dest' is supported" >&2; exit 1
+    fi
+    src="${args[0]}"; dest="${args[1]}"
+    # PROV_RACE simulates a concurrent creator materializing at the
+    # destination while publication is in flight.
+    case "${PROV_RACE:-}" in
+      mkdir) mkdir -p "$dest" ;;
+      symlink) ln -s /etc/hosts "$dest" 2>/dev/null || true ;;
+      badwinner) printf 'SINK_PROVIDER=other\nGCL_PROJECT_ID=proj-evil-SECRET\n' > "$dest" ;;
+    esac
+    if [ -e "$dest" ] || [ -L "$dest" ]; then exit 1; fi
+    ln -- "$src" "$dest"
+    exit $? ;;
   *) exec "$cmd" "$@" ;;
 esac
 STUBEOF
@@ -979,7 +1005,7 @@ run_provision() { # [KEY=VAL ...] — passed to env
   env PATH="$STUB:$PATH" \
     INSTALL_DIR="$PROOT/opt" STATE_DIR="$PROOT/var" \
     ENV_FILE="$PROOT/etc/default/env" UNIT="$FAKE_ROOT/etc/systemd/unit.service" \
-    LOCK_DIR="$PROOT/lock" SUDO="$STUB/sudo" \
+    LOCK_DIR="$PROOT/lock" SUDO="$STUB/sudo" PROV_RACE="${PROV_RACE:-}" \
     "$@" bash "$DEPLOY_DIR/provision.sh"
 }
 
@@ -1001,7 +1027,7 @@ check "T38 STARTUP_POLICY" "STARTUP_POLICY=backfill" "$(grep '^STARTUP_POLICY=' 
 check "T38 no legacy keys" 0 "$(grep -cE '^(CLOUD_LOG_API_URL|CLOUD_LOG_API_KEY|WATCH_FILE_PATH|RUST_LOG_JSON_PATH)=' "$ENVF" || true)"
 check "T38 mode 0600" 600 "$(perms_of "$ENVF")"
 check "T38 root-owned 0600 via privileged mktemp+tee" yes "$(grep -q '^sudo mktemp' "$FAKE_ROOT/prov_sudo_calls" && grep -q '^sudo tee' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
-check "T38 published via no-replace ln" yes "$(grep -q '^sudo ln' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
+check "T38 published via ln -T only (no plain-ln fallback)" yes "$(grep -q '^sudo ln -T' "$FAKE_ROOT/prov_sudo_calls" && ! grep -qE '^sudo ln (--|-f|-s)' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 validation via privileged snapshot cat" yes "$(grep -qE '^sudo (cat|grep)' "$FAKE_ROOT/prov_sudo_calls" || grep -q 'sudo cat' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 zero service start/enable" 0 "$(svc_violations)"
 check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' -o -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
@@ -1118,6 +1144,58 @@ case "$OUT" in *MYSTERY_KEY*) check "T43 names unknown key" yes yes ;; *) check 
 case "$OUT" in *top-secret-value*) check "T43 never prints unknown value" no yes ;; *) check "T43 never prints unknown value" yes yes ;; esac
 check "T43 unknown-key file preserved" yes "$([ -f "$ENVF" ] && echo yes || echo no)"
 check "T43 zero service calls across T43" 0 "$(svc_violations)"
+
+# T44-T46 — publication races: PROV_RACE makes the stubbed 'ln -T' see a
+# concurrent creator materialize at the destination first. The loser must
+# refuse (or adopt only a conforming regular nonsymlink file), never follow a
+# symlink, never write inside a directory, never clobber, and never start the
+# service.
+prov_setup
+ENVF="$PROOT/etc/default/env"
+PROV_RACE=mkdir OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T44 directory-at-publish exits nonzero" 1 $RC
+case "$OUT" in *"now a directory"*) check "T44 names the directory race" yes yes ;; *) check "T44 names the directory race" yes no ;; esac
+check "T44 destination directory preserved" yes "$([ -d "$ENVF" ] && echo yes || echo no)"
+check "T44 nothing written inside the directory" 0 "$(find "$ENVF" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+check "T44 no temp files left" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "T44 zero service start/enable" 0 "$(svc_violations)"
+
+prov_setup
+ENVF="$PROOT/etc/default/env"
+PROV_RACE=symlink OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T45 symlink-at-publish exits nonzero" 1 $RC
+case "$OUT" in *"now a symlink"*) check "T45 names the symlink race" yes yes ;; *) check "T45 names the symlink race" yes no ;; esac
+check "T45 symlink preserved (never followed)" yes "$([ -L "$ENVF" ] && [ "$(readlink "$ENVF")" = /etc/hosts ] && echo yes || echo no)"
+check "T45 symlink target untouched" yes "$([ -e /etc/hosts ] && echo yes || echo no)"
+check "T45 no temp files left" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "T45 zero service start/enable" 0 "$(svc_violations)"
+rm -f "$ENVF"
+
+prov_setup
+ENVF="$PROOT/etc/default/env"
+PROV_RACE=badwinner OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T46 invalid concurrent winner exits nonzero" 1 $RC
+case "$OUT" in *invalid*) check "T46 names the invalid winner" yes yes ;; *) check "T46 names the invalid winner" yes no ;; esac
+check "T46 winner file preserved (not clobbered)" "SINK_PROVIDER=other" "$(grep '^SINK_PROVIDER=' "$ENVF")"
+check "T46 winner's evil value never printed" 0 "$(grep -c 'proj-evil-SECRET' <<< "$OUT" || true)"
+check "T46 no adoption message" 0 "$(grep -c 'adopted' <<< "$OUT" || true)"
+check "T46 no temp files left" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' 2>/dev/null | wc -l | tr -d ' ')"
+check "T46 zero service start/enable" 0 "$(svc_violations)"
+
+# T47 — strict canonical subset: indented and whitespace-variant assignments
+# are malformed data errors (rejected by line number, content never printed);
+# file and services untouched. Duplicate keys stay rejected (T41).
+prov_setup
+ENVF="$PROOT/etc/default/env"
+printf 'SINK_PROVIDER=gcp\nSOURCE_PATHS=/x\nGCL_PROJECT_ID=proj-test-001\nGCL_LOG_NAME=l\nCHECKPOINT_PATH=/c\nSTARTUP_POLICY=backfill\n  GCL_PROJECT_ID=proj-old-INDENT-SECRET\nGCL_LOG_NAME = l-with-space-SECRET\n' > "$ENVF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T47 indented/whitespace variants exit nonzero" 1 $RC
+case "$OUT" in *non-canonical*) check "T47 flags the non-canonical class" yes yes ;; *) check "T47 flags the non-canonical class" yes no ;; esac
+case "$OUT" in *line7*line8*) check "T47 names the offending line numbers" yes yes ;; *) check "T47 names the offending line numbers" yes no ;; esac
+case "$OUT" in *INDENT-SECRET*|*l-with-space-SECRET*) check "T47 never prints offending line content" no yes ;; *) check "T47 never prints offending line content" yes yes ;; esac
+check "T47 file preserved" 2 "$(grep -c 'SECRET' "$ENVF" || true)"
+check "T47 zero service start/enable" 0 "$(svc_violations)"
+check "T47 no INSTALL_DIR mutation on validation failure" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
