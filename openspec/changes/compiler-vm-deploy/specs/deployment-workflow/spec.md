@@ -143,3 +143,57 @@ Each deployment SHALL append SHA, timestamp, operator, checksums, health-check r
 #### Scenario: Audit trail for a deploy
 - **WHEN** a deploy completes or fails
 - **THEN** `deploy.log` contains one entry recording the full outcome, including the rollback status parsed from the installer's single `INSTALL_RESULT rollback=<restored|failed|first_install_stopped|none>` marker (`rollback=unknown` when no trustworthy result is available), sufficient to reconstruct what shipped when
+
+### Requirement: Staging EnvironmentFile Carries the GCP Sink Contract
+
+The staging provisioner SHALL NOT write legacy `CLOUD_LOG_API_URL`,
+`CLOUD_LOG_API_KEY`, or legacy watch-file settings, which the
+`SINK_PROVIDER=gcp` path ignores. A newly created EnvironmentFile SHALL
+carry the full GCP sink contract — `SINK_PROVIDER=gcp`, `SOURCE_PATHS`,
+`GCL_PROJECT_ID`, `GCL_LOG_NAME`, `CHECKPOINT_PATH`, and
+`STARTUP_POLICY=backfill` — authenticated by the VM instance identity via the
+metadata server, so the file holds no secret.
+
+#### Scenario: Explicit project id is required before any mutation
+
+- **WHEN** provisioning runs without an explicit, valid `GCL_PROJECT_ID`
+- **THEN** it fails before creating or modifying anything (no directories,
+  lock dir, EnvironmentFile, or unit is touched)
+
+#### Scenario: New EnvironmentFile is published without clobbering
+
+- **WHEN** the EnvironmentFile does not exist
+- **THEN** the provisioner creates a unique temp file in the destination
+  directory with **privileged `mktemp` (mode `0600` from creation)**, fills it
+  through privileged I/O, validates the six contract settings from a single
+  privileged snapshot, and publishes it with a same-directory `ln -T --`
+  hard link (Debian/Linux target; **no plain-`ln` fallback**, which could
+  follow a symlink or write inside a directory) that refuses to replace an
+  existing destination — never check-then-move
+- **AND** when publication loses a race, the loser confirms the winner with
+  lstat-class checks and re-reads it with privileged I/O, **adopting** it
+  only when it is a regular, non-symlink file whose parsed settings validate;
+  a symlink or directory destination is refused and never followed or written
+  into; nothing is ever clobbered
+- **AND** the JSONL source file need not exist for a valid configured service
+  (a missing source is tolerated until it appears)
+- **AND** provisioning never starts or enables the service
+
+#### Scenario: Existing EnvironmentFile is validated from one privileged snapshot
+
+- **WHEN** the EnvironmentFile destination exists (or is a symlink or
+  directory — both refused before any mutation)
+- **THEN** the provisioner reads it ONCE with a privileged `cat` snapshot and
+  parses it as a **strict canonical EnvironmentFile subset** (never sourcing
+  the file): blank lines, column-0 comments, and canonical `KEY=VALUE`
+  assignments only — **indented or whitespace-variant assignments (e.g.
+  `KEY = value`, quoted or trailing-space forms) are rejected as malformed
+  data errors reported by line number without printing line content** — plus
+  required keys, uniqueness (duplicate keys rejected), allowed keys only,
+  legacy sink keys rejected, `SINK_PROVIDER` must be `gcp`, and the project
+  must equal the requested one
+- **AND** an unreadable file fails the run before any directory or service
+  mutation, with the file's mode and content preserved
+- **AND** on mismatch it lists only the key names needing repair, without
+  printing values, and leaves the file and all services untouched
+- **AND** a conforming existing file is left untouched (idempotent re-run)
