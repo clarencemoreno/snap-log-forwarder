@@ -4,10 +4,11 @@ This is the operator procedure for the compiler-VM-only deploy path (OpenSpec
 change `compiler-vm-deploy`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
-**Honest status:** as of this writing the deploy path has only ever been
-exercised against local stubs (`make test-deploy`, 53 checks). It has never
-run against a real runtime VM. The first real execution is task **3.1**
-(dry-run) followed by the first live deploy.
+**Honest status:** the deploy scripts have local harness coverage and a
+staging-only real-VM deployment/rollback drill recorded in the OpenSpec tasks.
+They have not been accepted as a production rollout to
+`portfolio-manager-rust`; the Cloud Shell wrapper is also pending its first
+live staging execution.
 
 ---
 
@@ -180,6 +181,50 @@ make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transpo
 # or, with the gcp_iap transport exported:
 make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
+
+### Google Cloud Shell wrapper
+
+Cloud Shell can automate the same reviewed path without giving CI a VM
+credential:
+
+```bash
+SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
+  make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging
+```
+
+For a non-mutating rehearsal that still validates gcloud/IAP, tests, build, and
+manifest generation:
+
+```bash
+make deploy-cloud-shell \
+  SHA=<full-merged-sha> \
+  ENVIRONMENT=staging \
+  DRY_RUN_ONLY=1
+```
+
+Production requires an explicit flag and a final interactive `DEPLOY` response:
+
+```bash
+SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
+  make deploy-cloud-shell \
+    SHA=<full-merged-sha> \
+    ENVIRONMENT=production \
+    CONFIRM_PRODUCTION=1
+```
+
+The wrapper fixes the target map (`staging` → `titan-compiler-vm`, `production`
+→ `portfolio-manager-rust`), checks the service's `ExecStart`, `KillSignal`,
+stop timeout, install directory, and lock directory before building, then
+always performs `deploy.sh --dry-run` before the live step. It builds in a
+clean archive, uses a verified `PREBUILT_BIN` manifest, and leaves checksum
+verification, locking, drain, atomic swap, and rollback to the existing
+`deploy.sh`/`install.sh`.
+
+After installation it verifies that the running `/proc/<MainPID>/exe` digest
+matches the transferred artifact and waits for a post-deploy Cloud Logging
+record. A live run requires `SNAP_DEPLOY_EVIDENCE_BUCKET`; sanitized logs and
+the trusted manifest are uploaded there because Cloud Shell storage is
+ephemeral. The wrapper never reads, prints, or uploads `/etc/snap/env`.
 
 `deploy.sh` then performs, end to end:
 
