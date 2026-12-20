@@ -50,7 +50,7 @@ printf '%s\n' "$*" >> "$TEST_ROOT/gcloud-calls"
 case "$*" in
   "auth list "*) echo operator@example.com ;;
   "config get-value project") echo portfolio-manager-485109 ;;
-  "compute ssh "*) echo 'active|/opt/snap/snap-log-forwarder|2|35sec' ;;
+  "compute ssh "*) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
   *) exit 1 ;;
 esac
 EOF

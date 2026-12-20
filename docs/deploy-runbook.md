@@ -213,8 +213,20 @@ SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
 ```
 
 The wrapper fixes the target map (`staging` → `titan-compiler-vm`, `production`
-→ `portfolio-manager-rust`), checks the service's `ExecStart`, `KillSignal`,
-stop timeout, install directory, and lock directory before building, then
+→ `portfolio-manager-rust`). Its default runtime contract is environment
+specific:
+
+| Environment | Service | Install path | EnvironmentFile | Cloud Logging log |
+| --- | --- | --- | --- | --- |
+| staging | `snap-log-forwarder-staging` | `/opt/snap-staging` | `/etc/default/snap-log-forwarder-staging` | `snap-log-forwarder-staging` |
+| production | `snap-log-forwarder` | `/opt/snap` | `/etc/snap/env` | `titan-trader-diagnostics` |
+
+The staging values match `deploy/provision.sh`; production retains its
+separate service contract. If overriding `SERVICE_NAME`, `INSTALL_DIR`,
+`ENV_FILE`, or `GCL_LOG_NAME`, keep them consistent with the selected systemd
+unit and its EnvironmentFile. Before building, the wrapper checks the
+unit's `EnvironmentFiles` includes the selected file, along with `ExecStart`,
+`KillSignal`, stop timeout, install directory, and lock directory. It then
 always performs `deploy.sh --dry-run` before the live step. It builds in a
 clean archive, uses a verified `PREBUILT_BIN` manifest, and leaves checksum
 verification, locking, drain, atomic swap, and rollback to the existing
@@ -224,7 +236,9 @@ After installation it verifies that the running `/proc/<MainPID>/exe` digest
 matches the transferred artifact and waits for a post-deploy Cloud Logging
 record. A live run requires `SNAP_DEPLOY_EVIDENCE_BUCKET`; sanitized logs and
 the trusted manifest are uploaded there because Cloud Shell storage is
-ephemeral. The wrapper never reads, prints, or uploads `/etc/snap/env`.
+ephemeral. For checkpoint verification, the wrapper uses privileged `awk` to
+read only the `CHECKPOINT_PATH` assignment from the selected EnvironmentFile;
+it does not print or upload other environment values.
 
 `deploy.sh` then performs, end to end:
 
