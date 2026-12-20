@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration deploy-lint build-release deploy-dry-run deploy-live run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint build-release deploy-dry-run deploy-live deploy-cloud-shell run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
@@ -16,10 +16,14 @@ test-deploy:
 test-deploy-integration:
 	bash deploy/tests/integration.sh
 
+# Cloud Shell wrapper harness (stubbed gcloud/cargo; no VM mutation).
+test-cloud-shell-deploy:
+	bash deploy/tests/test_cloud_shell_deploy.sh
+
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/tests/run_tests.sh deploy/tests/integration.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done
@@ -39,6 +43,17 @@ deploy-live:
 	@test -n "$(SHA)" || { echo "usage: make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
 	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
 	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)"
+
+# Operator-run Google Cloud Shell deployment. A live production deploy requires
+# CONFIRM_PRODUCTION=1, an interactive "DEPLOY" response, and an evidence bucket.
+deploy-cloud-shell:
+	@test -n "$(SHA)" || { echo "usage: make deploy-cloud-shell SHA=<merged-sha> ENVIRONMENT=<staging|production>" >&2; exit 2; }
+	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
+	deploy/cloud-shell-deploy.sh \
+		--sha "$(SHA)" \
+		--environment "$(ENVIRONMENT)" \
+		$(if $(filter 1,$(CONFIRM_PRODUCTION)),--confirm-production) \
+		$(if $(filter 1,$(DRY_RUN_ONLY)),--dry-run-only)
 
 # Unit tests only (library and binary test modules).
 test-unit:
