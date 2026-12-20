@@ -16,7 +16,9 @@ authorization.
   run from Google Cloud Shell.
 - Support explicit `--sha <40-hex-sha>` and
   `--environment <staging|production>` arguments. No target project, zone, VM,
-  service, install directory, or deploy user is selected only by inference.
+  service, install directory, EnvironmentFile, or deploy user is selected only
+  by inference. Staging defaults must match `deploy/provision.sh`; production
+  retains its separate service contract.
 - Add a preflight phase that:
   - verifies the Cloud Shell host is Linux x86-64;
   - verifies required tools and active GCP authentication;
@@ -41,8 +43,9 @@ authorization.
   `PREBUILT_MANIFEST`, `SSH_TRANSPORT=gcp_iap`, and explicit target variables.
   The wrapper must not duplicate installer or rollback logic.
 - Add a verification phase that checks systemd state, compares the manifest
-  checksum with `/proc/<MainPID>/exe`, confirms checkpoint advancement, and
-  queries Cloud Logging for a post-deployment record.
+  checksum with `/proc/<MainPID>/exe`, reads only `CHECKPOINT_PATH` from the
+  EnvironmentFile referenced by the selected systemd unit, confirms checkpoint
+  advancement, and queries Cloud Logging for a post-deployment record.
 - Write a timestamped evidence bundle containing commands, sanitized output,
   SHA, artifact checksum, target identity, deploy result, and verification
   status. Cloud Shell is ephemeral, so the script uploads the bundle to an
@@ -56,8 +59,9 @@ authorization.
   service-account JSON key.
 - The operator must have only the required VM, IAP, OS Login, log-read, and
   evidence-bucket permissions. Project Owner is not a script requirement.
-- The script never reads or prints `/etc/snap/env`, secret values, tokens, or
-  credential material.
+- The script reads only the `CHECKPOINT_PATH` assignment from the selected
+  EnvironmentFile using privileged, non-evaluating parsing. It never prints or
+  uploads other EnvironmentFile values, tokens, or credential material.
 - The script passes no secret values through command-line arguments.
 - Runtime service configuration, IAM, and Terraform-owned resources remain
   outside this change.
@@ -70,8 +74,10 @@ authorization.
 - **D-2: Production is intentionally interactive.** Automatic production from a
   cron, unattended shell, or Cloud Shell job is out of scope.
 - **D-3: One explicit target map is authoritative.** Environment-to-project,
-  zone, VM, service, and install path mappings are checked-in and versioned;
-  the script rejects unknown or incomplete mappings.
+  zone, VM, service, install path, EnvironmentFile, and Cloud Logging name
+  mappings are checked-in and versioned. Staging matches the staging
+  provisioner, production keeps its own contract, and the script rejects
+  unknown or incomplete mappings.
 - **D-4: Dry-run is mandatory.** A live deployment cannot run unless the same
   selected SHA and artifact complete the local and preflight checks first.
 - **D-5: Evidence must survive the session.** Operator log files remaining only

@@ -32,7 +32,7 @@ Required for a live deploy:
 
 Optional target overrides:
   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, PRODUCTION_INSTANCE,
-  SERVICE_NAME, INSTALL_DIR, BINARY_NAME, REMOTE_SUDO, GCL_LOG_NAME
+  SERVICE_NAME, INSTALL_DIR, ENV_FILE, BINARY_NAME, REMOTE_SUDO, GCL_LOG_NAME
 EOF
 }
 
@@ -75,11 +75,8 @@ GCP_PROJECT="${GCP_PROJECT:-portfolio-manager-485109}"
 GCP_ZONE="${GCP_ZONE:-us-central1-a}"
 STAGING_INSTANCE="${STAGING_INSTANCE:-titan-compiler-vm}"
 PRODUCTION_INSTANCE="${PRODUCTION_INSTANCE:-portfolio-manager-rust}"
-SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
-INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
 BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
 REMOTE_SUDO="${REMOTE_SUDO:-sudo -n}"
-GCL_LOG_NAME="${GCL_LOG_NAME:-titan-trader-diagnostics}"
 SNAP_DEPLOY_EVIDENCE_BUCKET="${SNAP_DEPLOY_EVIDENCE_BUCKET:-}"
 VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-60}"
 
@@ -98,9 +95,17 @@ validate_path() {
 case "$ENVIRONMENT" in
   staging)
     TARGET_INSTANCE="$STAGING_INSTANCE"
+    SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder-staging}"
+    INSTALL_DIR="${INSTALL_DIR:-/opt/snap-staging}"
+    ENV_FILE="${ENV_FILE:-/etc/default/snap-log-forwarder-staging}"
+    GCL_LOG_NAME="${GCL_LOG_NAME:-snap-log-forwarder-staging}"
     ;;
   production)
     TARGET_INSTANCE="$PRODUCTION_INSTANCE"
+    SERVICE_NAME="${SERVICE_NAME:-snap-log-forwarder}"
+    INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
+    ENV_FILE="${ENV_FILE:-/etc/snap/env}"
+    GCL_LOG_NAME="${GCL_LOG_NAME:-titan-trader-diagnostics}"
     [ "$CONFIRM_PRODUCTION" = 1 ] || \
       die "production requires --confirm-production"
     ;;
@@ -116,6 +121,7 @@ validate_word "SERVICE_NAME" "$SERVICE_NAME"
 validate_word "BINARY_NAME" "$BINARY_NAME"
 validate_word "GCL_LOG_NAME" "$GCL_LOG_NAME"
 validate_path "INSTALL_DIR" "$INSTALL_DIR"
+validate_path "ENV_FILE" "$ENV_FILE"
 [ "$REMOTE_SUDO" = "sudo -n" ] || die "REMOTE_SUDO must be exactly 'sudo -n'"
 printf '%s' "$VERIFY_TIMEOUT_SECS" | grep -Eq '^[1-9][0-9]*$' \
   || die "VERIFY_TIMEOUT_SECS must be a positive integer"
@@ -211,6 +217,7 @@ echo "  sha: $FULL_SHA"
 echo "  target: $GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE"
 echo "  service: $SERVICE_NAME"
 echo "  install: $INSTALL_DIR/$BINARY_NAME"
+echo "  environment file: $ENV_FILE"
 
 echo "[1/6] Checking GCP/IAP access and runtime service preconditions..."
 PREFLIGHT="$(
@@ -220,9 +227,11 @@ STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME')
 EXEC_PATH=\$(systemctl show -p ExecStart --value '$SERVICE_NAME' | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
 SIGNAL=\$(systemctl show -p KillSignal --value '$SERVICE_NAME')
 TIMEOUT=\$(systemctl show -p TimeoutStopUSec --value '$SERVICE_NAME')
+ENV_FILES=\$(systemctl show -p EnvironmentFiles --value '$SERVICE_NAME')
 [ -d '$INSTALL_DIR' ]
 [ -d /run/lock/snap-deploy ]
 [ \"\$EXEC_PATH\" = '$INSTALL_DIR/$BINARY_NAME' ]
+printf '%s\\n' \"\$ENV_FILES\" | awk -v expected='$ENV_FILE' '{ for (i = 1; i <= NF; i++) if (\$i == expected) found = 1 } END { exit !found }'
 case \"\$SIGNAL\" in 2|SIGINT|INT) ;; *) exit 21;; esac
 case \"\$TIMEOUT\" in ''|0|0s|infinity) exit 22;; esac
 sudo -n test -w '$INSTALL_DIR'
@@ -303,7 +312,7 @@ PID=\$(systemctl show -p MainPID --value '$SERVICE_NAME')
 case \"\$PID\" in ''|0|*[!0-9]*) exit 31;; esac
 SUM=\$(sha256sum \"/proc/\$PID/exe\" | awk '{print \$1}')
 [ \"\$SUM\" = '$ARTIFACT_SHA256' ]
-CHECKPOINT_PATH=\$(awk -F= '\$1 == \"CHECKPOINT_PATH\" { print substr(\$0, index(\$0, \"=\") + 1) }' /etc/snap/env | tail -n 1)
+CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
 CHECKPOINT_META=unavailable
 case \"\$CHECKPOINT_PATH\" in
   /*) CHECKPOINT_META=\$(stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true);;

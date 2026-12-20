@@ -18,6 +18,27 @@ duplicating installer behavior.
 - **THEN** the command requires both `--confirm-production` and an interactive
   `DEPLOY` confirmation before any live deployment
 
+### Scenario: Environment-specific runtime defaults match provisioning
+
+- **WHEN** staging is selected without explicit overrides
+- **THEN** the wrapper targets `snap-log-forwarder-staging` at
+  `/opt/snap-staging`, uses
+  `/etc/default/snap-log-forwarder-staging`, and checks the
+  `snap-log-forwarder-staging` Cloud Logging log, matching
+  `deploy/provision.sh`
+- **WHEN** production is selected without explicit overrides
+- **THEN** the wrapper targets `snap-log-forwarder` at `/opt/snap`, uses
+  `/etc/snap/env`, and checks the `titan-trader-diagnostics` Cloud Logging log
+
+### Scenario: Checkpoint verification uses the selected unit configuration
+
+- **WHEN** runtime preflight and post-deploy acceptance run
+- **THEN** the EnvironmentFile path must exactly match one declared by the
+  selected systemd unit
+- **AND** checkpoint verification reads only the `CHECKPOINT_PATH` assignment
+  from that file using privileged, non-evaluating parsing; other values are
+  not printed or uploaded
+
 ### Scenario: Runtime preflight leaves the VM unchanged
 
 - **WHEN** the wrapper starts
