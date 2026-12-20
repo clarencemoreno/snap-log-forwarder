@@ -23,7 +23,7 @@ test-cloud-shell-deploy:
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done
