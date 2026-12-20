@@ -1197,20 +1197,23 @@ check "T47 file preserved" 2 "$(grep -c 'SECRET' "$ENVF" || true)"
 check "T47 zero service start/enable" 0 "$(svc_violations)"
 check "T47 no INSTALL_DIR mutation on validation failure" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
 
-# T48 — dangling unit symlink refused in preflight: target untouched, no
-# mutation, no service calls. (The unit check runs in section 0b, before
+# T48 — dangling unit symlink refused in preflight: the target is never
+# created (a truly dangling link — the case where `[ ! -f "$UNIT" ]` would
+# follow it and `tee` would write through it), no directories are mutated,
+# and no service is started. (The unit check runs in section 0b, before
 # toolchain/lock/install/state changes.)
 prov_setup
 UNITF="$FAKE_ROOT/etc/systemd/unit.service"
-UNIT_TARGET="$FAKE_ROOT/unit-target"
-printf 'SENTINEL-DO-NOT-TOUCH\n' > "$UNIT_TARGET"
+UNIT_TARGET="$FAKE_ROOT/unit-target" # intentionally never created
 ln -s "$UNIT_TARGET" "$UNITF"
 OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
 check "T48 dangling unit symlink exits nonzero" 1 $RC
 case "$OUT" in *unit*symlink*) check "T48 names the unit symlink refusal" yes yes ;; *) check "T48 names the unit symlink refusal" yes no ;; esac
-check "T48 unit symlink target untouched" "SENTINEL-DO-NOT-TOUCH" "$(cat "$UNIT_TARGET")"
-check "T48 unit symlink preserved" yes "$([ -L "$UNITF" ] && echo yes || echo no)"
+check "T48 dangling unit symlink preserved" yes "$([ -L "$UNITF" ] && [ "$(readlink "$UNITF")" = "$UNIT_TARGET" ] && echo yes || echo no)"
+check "T48 dangling target still absent (never written through)" no "$([ -e "$UNIT_TARGET" ] && echo yes || echo no)"
 check "T48 no INSTALL_DIR mutation on unit-symlink refusal" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
+check "T48 no STATE_DIR mutation on unit-symlink refusal" no "$([ -d "$PROOT/var" ] && echo yes || echo no)"
+check "T48 no LOCK_DIR mutation on unit-symlink refusal" no "$([ -d "$PROOT/lock" ] && echo yes || echo no)"
 check "T48 zero service start/enable" 0 "$(svc_violations)"
 
 # T49 — missing EnvironmentFile parent directory fails in preflight with
