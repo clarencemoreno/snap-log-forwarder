@@ -1,10 +1,59 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint build-release deploy-dry-run deploy-live deploy-cloud-shell run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
 
 test:
 	cargo test -- --test-threads=1
+
+# Deploy script harness (stubbed ssh/scp/systemctl; no VM access required).
+test-deploy:
+	bash deploy/tests/run_tests.sh
+
+# Opt-in real-Linux integration suite for the deploy path (destructive;
+# dedicated Debian test VM only (re-used across runs) — see docs/deploy-runbook.md §Integration suite).
+# Exits immediately unless RUN_INTEGRATION=1 is set on the target VM.
+test-deploy-integration:
+	bash deploy/tests/integration.sh
+
+# Cloud Shell wrapper harness (stubbed gcloud/cargo; no VM mutation).
+test-cloud-shell-deploy:
+	bash deploy/tests/test_cloud_shell_deploy.sh
+
+# Lint the deploy scripts (syntax + shellcheck when available).
+# `bash -n` parses only its first file argument, so lint each script separately.
+deploy-lint:
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
+		bash -n "$$f" || exit 1; \
+		shellcheck -S warning -x "$$f" || exit 1; \
+	done
+	@echo "deploy-lint: OK"
+
+build-release:
+	cargo build --release --bin snap-log-forwarder
+
+# Staged, manual deploy workflow. Each target is independently invokable;
+# nothing here reaches the runtime VM except the explicit deploy wrappers.
+deploy-dry-run:
+	@test -n "$(SHA)" || { echo "usage: make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
+	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
+	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)" --dry-run
+
+deploy-live:
+	@test -n "$(SHA)" || { echo "usage: make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
+	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
+	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)"
+
+# Operator-run Google Cloud Shell deployment. A live production deploy requires
+# CONFIRM_PRODUCTION=1, an interactive "DEPLOY" response, and an evidence bucket.
+deploy-cloud-shell:
+	@test -n "$(SHA)" || { echo "usage: make deploy-cloud-shell SHA=<merged-sha> ENVIRONMENT=<staging|production>" >&2; exit 2; }
+	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
+	deploy/cloud-shell-deploy.sh \
+		--sha "$(SHA)" \
+		--environment "$(ENVIRONMENT)" \
+		$(if $(filter 1,$(CONFIRM_PRODUCTION)),--confirm-production) \
+		$(if $(filter 1,$(DRY_RUN_ONLY)),--dry-run-only)
 
 # Unit tests only (library and binary test modules).
 test-unit:
