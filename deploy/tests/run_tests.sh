@@ -925,7 +925,7 @@ check "nothing transferred for wrong arch" 0 "$(find "$FAKE_ROOT/staging" -minde
 check "service never stopped across ELF-type cases" running "$(cat "$FAKE_ROOT/svc_state")"
 
 # ===================================================================
-# T38-T47: provision.sh — staging EnvironmentFile contract
+# T38-T50: provision.sh — staging EnvironmentFile contract
 # Stubbed sudo emulates root-only primitives (ownership intent is recorded
 # in the call log; the real root-ownership proof is the VM run recorded in
 # openspec tasks). systemctl is stubbed and records every invocation, so
@@ -1196,6 +1196,48 @@ case "$OUT" in *INDENT-SECRET*|*l-with-space-SECRET*) check "T47 never prints of
 check "T47 file preserved" 2 "$(grep -c 'SECRET' "$ENVF" || true)"
 check "T47 zero service start/enable" 0 "$(svc_violations)"
 check "T47 no INSTALL_DIR mutation on validation failure" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
+
+# T48 — dangling unit symlink refused in preflight: target untouched, no
+# mutation, no service calls. (The unit check runs in section 0b, before
+# toolchain/lock/install/state changes.)
+prov_setup
+UNITF="$FAKE_ROOT/etc/systemd/unit.service"
+UNIT_TARGET="$FAKE_ROOT/unit-target"
+printf 'SENTINEL-DO-NOT-TOUCH\n' > "$UNIT_TARGET"
+ln -s "$UNIT_TARGET" "$UNITF"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T48 dangling unit symlink exits nonzero" 1 $RC
+case "$OUT" in *unit*symlink*) check "T48 names the unit symlink refusal" yes yes ;; *) check "T48 names the unit symlink refusal" yes no ;; esac
+check "T48 unit symlink target untouched" "SENTINEL-DO-NOT-TOUCH" "$(cat "$UNIT_TARGET")"
+check "T48 unit symlink preserved" yes "$([ -L "$UNITF" ] && echo yes || echo no)"
+check "T48 no INSTALL_DIR mutation on unit-symlink refusal" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
+check "T48 zero service start/enable" 0 "$(svc_violations)"
+
+# T49 — missing EnvironmentFile parent directory fails in preflight with
+# zero mutation (no toolchain/lock/install/state/unit changes). ENV_FILE is
+# overridden via run_provision's env arguments (last assignment wins).
+prov_setup
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 ENV_FILE="$PROOT/missing/env" 2>&1)"; RC=$?
+check "T49 missing parent directory exits nonzero" 1 $RC
+case "$OUT" in *"destination directory"*) check "T49 names the missing parent" yes yes ;; *) check "T49 names the missing parent" yes no ;; esac
+check "T49 no INSTALL_DIR mutation on missing parent" no "$([ -d "$PROOT/opt" ] && echo yes || echo no)"
+check "T49 no STATE_DIR mutation on missing parent" no "$([ -d "$PROOT/var" ] && echo yes || echo no)"
+check "T49 no LOCK_DIR mutation on missing parent" no "$([ -d "$PROOT/lock" ] && echo yes || echo no)"
+check "T49 no unit created on missing parent" no "$([ -e "$FAKE_ROOT/etc/systemd/unit.service" ] && echo yes || echo no)"
+check "T49 zero service start/enable" 0 "$(svc_violations)"
+
+# T50 — operator-editable contract: an existing conforming file whose
+# SOURCE_PATHS/GCL_LOG_NAME/CHECKPOINT_PATH/STARTUP_POLICY differ from the
+# provisioned defaults is accepted and left untouched (only SINK_PROVIDER
+# and GCL_PROJECT_ID are pinned).
+prov_setup
+ENVF="$PROOT/etc/default/env"
+printf 'SINK_PROVIDER=gcp\nSOURCE_PATHS=/operator/custom.jsonl\nGCL_PROJECT_ID=proj-test-001\nGCL_LOG_NAME=operator-log\nCHECKPOINT_PATH=/operator/ckpt.json\nSTARTUP_POLICY=latest\n' > "$ENVF"
+BEFORE="$(shasum -a 256 "$ENVF" | awk '{print $1}')"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T50 operator-edited values accepted" 0 $RC
+check "T50 operator-edited file untouched" "$BEFORE" "$(shasum -a 256 "$ENVF" | awk '{print $1}')"
+check "T50 zero service start/enable" 0 "$(svc_violations)"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

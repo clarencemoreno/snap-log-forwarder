@@ -57,8 +57,15 @@ STAGE_KEYS="SINK_PROVIDER SOURCE_PATHS GCL_PROJECT_ID GCL_LOG_NAME CHECKPOINT_PA
 LEGACY_KEYS="CLOUD_LOG_API_URL CLOUD_LOG_API_KEY WATCH_FILE_PATH RUST_LOG_JSON_PATH"
 ENV_SNAPSHOT=""
 
+# The EnvironmentFile parent directory must exist before any mutation;
+# provisioning never creates it (it is part of the VM image layout).
+DEST_DIR="$(dirname "$ENV_FILE")"
+[ -d "$DEST_DIR" ] || fail "destination directory $DEST_DIR does not exist"
 if [ -d "$ENV_FILE" ]; then fail "env destination $ENV_FILE is a directory — refusing"; fi
 if [ -L "$ENV_FILE" ]; then fail "env destination $ENV_FILE is a symlink — refusing"; fi
+# A symlinked unit path is refused up front: `[ ! -f "$UNIT" ]` follows
+# symlinks and `tee` would write through a dangling symlink.
+if [ -L "$UNIT" ]; then fail "unit destination $UNIT is a symlink — refusing; never following symlinks"; fi
 
 read_env_snapshot() { # $1 = path → ENV_SNAPSHOT; nonzero if unreadable
   local snap
@@ -93,6 +100,12 @@ validate_snapshot() { # validates $ENV_SNAPSHOT as data; prints key names/line n
       *" $k "*)
         n=$(printf '%s\n' "$ENV_SNAPSHOT" | grep -c "^${k}=" || true)
         if [ "${n:-0}" -gt 1 ]; then dup="$dup $k"; fi
+        # Value contract: only SINK_PROVIDER and GCL_PROJECT_ID are pinned.
+        # SOURCE_PATHS, GCL_LOG_NAME, CHECKPOINT_PATH, and STARTUP_POLICY are
+        # operator-editable — presence and canonical form only — because the
+        # EnvironmentFile is an operator-owned skeleton after creation (see
+        # the "Next:" guidance at the end of this script). Pinning them
+        # would make legitimate operator customization fail on every re-run.
         case "$k" in
           SINK_PROVIDER) [ "$v" = "gcp" ] || badval="$badval $k" ;;
           GCL_PROJECT_ID) [ "$v" = "$GCL_PROJECT_ID" ] || badval="$badval $k" ;;
@@ -181,8 +194,6 @@ publish_no_clobber() { # $1 tmp, $2 dest → 0 published; nonzero if dest exists
 }
 
 if [ "$ENV_EXISTS" = 0 ]; then
-  DEST_DIR="$(dirname "$ENV_FILE")"
-  [ -d "$DEST_DIR" ] || fail "destination directory $DEST_DIR does not exist"
   # Privileged mktemp: unique name, mode 0600 from creation, same directory.
   ENV_TMP="$($SUDO mktemp "$DEST_DIR/.snap-env.XXXXXX")" \
     || fail "privileged mktemp in $DEST_DIR failed"
@@ -263,7 +274,6 @@ fi
 [ -d "$LOCK_DIR" ] || fail "$LOCK_DIR missing"
 [ "$($SUDO stat -c %u "$LOCK_DIR")" = 0 ] || fail "$LOCK_DIR is not root-owned"
 [ -d "$INSTALL_DIR" ] || fail "INSTALL_DIR $INSTALL_DIR missing"
-[ -x "$UNIT" ] || true
 grep -q "^ExecStart=$INSTALL_DIR/$BINARY_NAME$" "$UNIT" \
   || fail "unit ExecStart does not match $INSTALL_DIR/$BINARY_NAME"
 grep -q '^KillSignal=SIGINT$' "$UNIT" || fail "unit KillSignal is not SIGINT"

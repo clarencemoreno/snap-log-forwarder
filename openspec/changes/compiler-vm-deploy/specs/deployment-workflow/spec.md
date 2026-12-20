@@ -196,4 +196,8 @@ metadata server, so the file holds no secret.
   mutation, with the file's mode and content preserved
 - **AND** on mismatch it lists only the key names needing repair, without
   printing values, and leaves the file and all services untouched
+- **AND** only `SINK_PROVIDER` and `GCL_PROJECT_ID` values are pinned;
+  `SOURCE_PATHS`, `GCL_LOG_NAME`, `CHECKPOINT_PATH`, and `STARTUP_POLICY`
+  are operator-editable — provisioning requires only that they be present
+  and canonical, and leaves conforming operator values untouched
 - **AND** a conforming existing file is left untouched (idempotent re-run)
