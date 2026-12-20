@@ -13,6 +13,7 @@ The current application watches one path, parses the entire file as one JSON val
 - Add a sink adapter boundary for provider-specific payload mapping, authentication/signing, batching limits, and response/error classification.
 - Implement Google Cloud Logging first: map records to `LogEntry`, preserve source timestamps when present, batch `entries:write`, and simulate token acquisition/expiry/401 refresh with Wiremock.
 - Read credentials from environment variables behind provider-specific auth adapters. GCP supports `GCP_ACCESS_TOKEN`, `TOKEN_SOURCE_URL`, service-account JWT exchange via `GOOGLE_APPLICATION_CREDENTIALS`, and GCE metadata-server tokens. AWS mode uses standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, and `AWS_REGION` environment variables and signs requests with AWS SigV4. Never log credential values.
+- Use a bodyless `GET` with `Metadata-Flavor: Google` for GCE metadata token requests; preserve POST for OAuth exchanges and configured token brokers.
 - Keep the legacy generic endpoint mode compatible where practical. Provider selection is explicit and validated; GCL is not inferred only from an unrelated optional project ID.
 - Refresh renewable GCP credentials in the adapter; static environment tokens remain externally rotated. Simulation tokens do not establish production cloud authentication.
 
