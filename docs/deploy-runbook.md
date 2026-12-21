@@ -220,6 +220,11 @@ If the wrapper starts the staging VM and deployment setup fails, it attempts
 to stop the VM immediately; successful staging runs leave the VM running only
 until the scheduled shutdown timer expires.
 
+Before starting a stopped staging VM, the wrapper clears stale GCE
+termination-time and max-run-duration scheduling fields. This is required
+because GCE rejects reruns when a termination timestamp is already in the
+past.
+
 Live convenience targets default to GCS bucket
 `titan-project-10122026-snap-deploy-evidence`. Override with:
 
