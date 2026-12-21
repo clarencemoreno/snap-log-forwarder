@@ -278,8 +278,18 @@ sudo -n systemd-run \
 }
 
 if [ "$ENVIRONMENT" = staging ]; then
-  start_staging_vm_if_needed
-  schedule_staging_auto_stop
+  if [ "$DRY_RUN_ONLY" = 1 ]; then
+    STATUS="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" \
+      --zone="$GCP_ZONE" \
+      --format='value(status)' 2>/dev/null)" \
+      || die "cannot inspect staging VM $TARGET_INSTANCE"
+    [ "$STATUS" = RUNNING ] \
+      || die "dry-run-only requires staging VM $TARGET_INSTANCE to already be running"
+  else
+    start_staging_vm_if_needed
+    schedule_staging_auto_stop
+  fi
 fi
 
 echo "deployment intent:"

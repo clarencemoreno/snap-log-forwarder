@@ -212,6 +212,9 @@ For staging, the wrapper starts `titan-compiler-vm` if it is stopped and
 installs a transient systemd shutdown timer with a default 900-second (15
 minute) delay. Set `STAGING_AUTO_STOP_SECS` to change that delay:
 
+Dry-run-only staging deployments do not start or stop the VM and require the
+staging VM to already be running.
+
 ```bash
 STAGING_AUTO_STOP_SECS=1800 make deploy-cloud-shell-staging-main
 ```

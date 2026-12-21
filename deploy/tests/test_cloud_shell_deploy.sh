@@ -83,7 +83,8 @@ grep -Fq "dry-run-only completed; runtime VM was not changed" \
   "$TEST_ROOT/dry-run.out"
 grep -Fq "dry-run: would transfer" "$TEST_ROOT/dry-run.out"
 grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
-grep -Fq "systemd-run" "$TEST_ROOT/gcloud-calls"
+! grep -Eq '^compute instances (start|stop) ' "$TEST_ROOT/gcloud-calls"
+! grep -Fq "systemd-run" "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute scp ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok dry-run performs build validation and only read-only IAP preflight"
