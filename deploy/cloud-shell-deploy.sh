@@ -244,6 +244,14 @@ start_staging_vm_if_needed() {
       ;;
     TERMINATED|STOPPING)
       echo "Starting staging VM $TARGET_INSTANCE..."
+      echo "Clearing any stale GCE termination schedule..."
+      gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" \
+        --zone="$GCP_ZONE" \
+        --clear-termination-time \
+        --clear-max-run-duration \
+        --quiet \
+        || die "failed to clear stale termination schedule on $TARGET_INSTANCE"
       gcloud compute instances start "$TARGET_INSTANCE" \
         --project="$GCP_PROJECT" \
         --zone="$GCP_ZONE" \

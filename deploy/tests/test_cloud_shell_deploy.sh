@@ -51,6 +51,7 @@ case "$*" in
   "auth list "*) echo operator@example.com ;;
   "config get-value project") echo portfolio-manager-485109 ;;
   "compute instances describe "*) echo 'RUNNING' ;;
+  "compute instances set-scheduling "*) exit 0 ;;
   "compute instances start "*) exit 0 ;;
   "compute instances stop "*) exit 0 ;;
   "compute ssh "*) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
@@ -98,6 +99,11 @@ grep -Fq "deploy-cloud-shell-production-main:" "$REPO_DIR/Makefile"
 grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile"
 PASS=$((PASS + 1))
 echo "ok production-main convenience target preserves confirmation"
+
+grep -Fq -- '--clear-termination-time' "$SCRIPT"
+grep -Fq -- '--clear-max-run-duration' "$SCRIPT"
+PASS=$((PASS + 1))
+echo "ok stopped staging VM clears stale termination schedules"
 
 grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence' "$REPO_DIR/Makefile"
 PASS=$((PASS + 1))
