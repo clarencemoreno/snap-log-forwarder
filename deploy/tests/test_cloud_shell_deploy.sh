@@ -50,6 +50,9 @@ printf '%s\n' "$*" >> "$TEST_ROOT/gcloud-calls"
 case "$*" in
   "auth list "*) echo operator@example.com ;;
   "config get-value project") echo portfolio-manager-485109 ;;
+  "compute instances describe "*) echo 'RUNNING' ;;
+  "compute instances start "*) exit 0 ;;
+  "compute instances stop "*) exit 0 ;;
   "compute ssh "*) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
   *) exit 1 ;;
 esac
@@ -80,6 +83,7 @@ grep -Fq "dry-run-only completed; runtime VM was not changed" \
   "$TEST_ROOT/dry-run.out"
 grep -Fq "dry-run: would transfer" "$TEST_ROOT/dry-run.out"
 grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
+grep -Fq "systemd-run" "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute scp ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok dry-run performs build validation and only read-only IAP preflight"

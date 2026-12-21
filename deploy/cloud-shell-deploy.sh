@@ -79,6 +79,7 @@ BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
 REMOTE_SUDO="${REMOTE_SUDO:-sudo -n}"
 SNAP_DEPLOY_EVIDENCE_BUCKET="${SNAP_DEPLOY_EVIDENCE_BUCKET:-}"
 VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-60}"
+STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
 
 validate_word() {
   local label="$1" value="$2"
@@ -125,6 +126,8 @@ validate_path "ENV_FILE" "$ENV_FILE"
 [ "$REMOTE_SUDO" = "sudo -n" ] || die "REMOTE_SUDO must be exactly 'sudo -n'"
 printf '%s' "$VERIFY_TIMEOUT_SECS" | grep -Eq '^[1-9][0-9]*$' \
   || die "VERIFY_TIMEOUT_SECS must be a positive integer"
+printf '%s' "$STAGING_AUTO_STOP_SECS" | grep -Eq '^[1-9][0-9]*$' \
+  || die "STAGING_AUTO_STOP_SECS must be a positive integer"
 
 if [ "$DRY_RUN_ONLY" = 0 ] && [ -z "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
   die "SNAP_DEPLOY_EVIDENCE_BUCKET is required for a live deploy"
@@ -190,6 +193,15 @@ BUILD_DIR=""
 finish() {
   local rc=$?
   trap - EXIT
+  if [ "$rc" != 0 ] || [ "$SUCCESS" != 1 ]; then
+    if [ "$ENVIRONMENT" = staging ] && [ "$VM_STARTED_BY_WRAPPER" = 1 ]; then
+      echo "stopping staging VM started by this deployment..."
+      gcloud compute instances stop "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" \
+        --zone="$GCP_ZONE" \
+        --quiet >/dev/null 2>&1 || true
+    fi
+  fi
   if [ "$rc" = 0 ] && [ "$SUCCESS" = 1 ] && [ "$EVIDENCE_PERSISTED" = 0 ]; then
     upload_evidence success || rc=1
   elif [ "$rc" != 0 ] || [ "$SUCCESS" != 1 ]; then
@@ -216,6 +228,59 @@ remote_run() {
     --quiet \
     --command "$1"
 }
+
+VM_STARTED_BY_WRAPPER=0
+start_staging_vm_if_needed() {
+  local status
+  status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+    --project="$GCP_PROJECT" \
+    --zone="$GCP_ZONE" \
+    --format='value(status)' 2>/dev/null)" \
+    || die "cannot inspect staging VM $TARGET_INSTANCE"
+
+  case "$status" in
+    RUNNING)
+      echo "[OK] Staging VM $TARGET_INSTANCE is already running"
+      ;;
+    TERMINATED|STOPPING)
+      echo "Starting staging VM $TARGET_INSTANCE..."
+      gcloud compute instances start "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" \
+        --zone="$GCP_ZONE" \
+        --quiet \
+        || die "failed to start staging VM $TARGET_INSTANCE"
+      VM_STARTED_BY_WRAPPER=1
+      ;;
+    *)
+      die "staging VM $TARGET_INSTANCE has unsupported state: $status"
+      ;;
+  esac
+}
+
+schedule_staging_auto_stop() {
+  local waited=0
+  while [ "$waited" -lt 120 ]; do
+    if remote_run "
+set -eu
+sudo -n systemd-run \
+  --unit=snap-deploy-auto-stop \
+  --on-active=${STAGING_AUTO_STOP_SECS}s \
+  --timer-property=AccuracySec=1s \
+  /usr/bin/systemctl poweroff
+" 2>/dev/null; then
+      echo "[OK] Staging VM auto-stop scheduled for ${STAGING_AUTO_STOP_SECS}s"
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  die "failed to schedule staging VM auto-stop"
+}
+
+if [ "$ENVIRONMENT" = staging ]; then
+  start_staging_vm_if_needed
+  schedule_staging_auto_stop
+fi
 
 echo "deployment intent:"
 echo "  environment: $ENVIRONMENT"
