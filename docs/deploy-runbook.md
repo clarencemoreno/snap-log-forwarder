@@ -208,6 +208,18 @@ To deploy the exact local `origin/main` SHA to production:
 make deploy-cloud-shell-production-main
 ```
 
+For staging, the wrapper starts `titan-compiler-vm` if it is stopped and
+installs a transient systemd shutdown timer with a default 900-second (15
+minute) delay. Set `STAGING_AUTO_STOP_SECS` to change that delay:
+
+```bash
+STAGING_AUTO_STOP_SECS=1800 make deploy-cloud-shell-staging-main
+```
+
+If the wrapper starts the staging VM and deployment setup fails, it attempts
+to stop the VM immediately; successful staging runs leave the VM running only
+until the scheduled shutdown timer expires.
+
 Live convenience targets default to GCS bucket
 `titan-project-10122026-snap-deploy-evidence`. Override with:
 
