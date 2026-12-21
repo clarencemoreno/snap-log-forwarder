@@ -103,4 +103,11 @@ grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evid
 PASS=$((PASS + 1))
 echo "ok evidence bucket default is configured"
 
+grep -Fq 'GCP_PROJECT ?= portfolio-manager-485109' "$REPO_DIR/Makefile"
+grep -Fq 'GCP_ZONE ?= us-central1-a' "$REPO_DIR/Makefile"
+grep -Fq 'STAGING_INSTANCE ?= titan-compiler-vm' "$REPO_DIR/Makefile"
+grep -Fq 'PRODUCTION_INSTANCE ?= portfolio-manager-rust' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok GCP deployment defaults are configured"
+
 echo "cloud-shell-deploy tests: $PASS passed, 0 failed"
