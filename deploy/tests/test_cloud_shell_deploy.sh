@@ -84,4 +84,15 @@ grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok dry-run performs build validation and only read-only IAP preflight"
 
+grep -Fq "deploy-cloud-shell-staging-main:" "$REPO_DIR/Makefile"
+grep -Fq 'git rev-parse origin/main' "$REPO_DIR/Makefile"
+grep -Fq -- '--environment staging' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok staging-main convenience target uses origin/main"
+
+grep -Fq "deploy-cloud-shell-production-main:" "$REPO_DIR/Makefile"
+grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok production-main convenience target preserves confirmation"
+
 echo "cloud-shell-deploy tests: $PASS passed, 0 failed"

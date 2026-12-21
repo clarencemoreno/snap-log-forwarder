@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
@@ -61,6 +61,20 @@ deploy-cloud-shell:
 		--environment "$(ENVIRONMENT)" \
 		$(if $(filter 1,$(CONFIRM_PRODUCTION)),--confirm-production) \
 		$(if $(filter 1,$(DRY_RUN_ONLY)),--dry-run-only)
+
+# Deploy origin/main to the staging VM without requiring SHA or ENVIRONMENT
+# arguments. Requires SNAP_DEPLOY_EVIDENCE_BUCKET for the live deploy.
+deploy-cloud-shell-staging-main:
+	@SHA="$$(git rev-parse origin/main)" && \
+		deploy/setup-cloud-shell.sh && \
+		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment staging
+
+# Deploy origin/main to the production VM. The wrapper still requires an
+# evidence bucket and the interactive DEPLOY confirmation.
+deploy-cloud-shell-production-main:
+	@SHA="$$(git rev-parse origin/main)" && \
+		deploy/setup-cloud-shell.sh && \
+		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment production --confirm-production
 
 # Unit tests only (library and binary test modules).
 test-unit:
