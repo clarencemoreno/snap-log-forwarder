@@ -3,6 +3,12 @@
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
 
+GCP_PROJECT ?= portfolio-manager-485109
+GCP_ZONE ?= us-central1-a
+STAGING_INSTANCE ?= titan-compiler-vm
+PRODUCTION_INSTANCE ?= portfolio-manager-rust
+export GCP_PROJECT GCP_ZONE STAGING_INSTANCE PRODUCTION_INSTANCE
+
 check:
 	cargo check
 
