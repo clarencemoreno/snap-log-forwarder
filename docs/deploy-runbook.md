@@ -196,6 +196,21 @@ SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
   make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging
 ```
 
+To deploy the exact local `origin/main` SHA to staging without passing
+`SHA` or `ENVIRONMENT`:
+
+```bash
+SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
+  make deploy-cloud-shell-staging-main
+```
+
+To deploy the exact local `origin/main` SHA to production:
+
+```bash
+SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
+  make deploy-cloud-shell-production-main
+```
+
 For a non-mutating rehearsal that still validates gcloud/IAP, tests, build, and
 manifest generation:
 
