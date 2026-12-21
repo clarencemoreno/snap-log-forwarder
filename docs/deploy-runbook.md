@@ -25,7 +25,10 @@ On the **compiler VM** (build/staging box, NOT the runtime VM):
     external SSH is firewalled off and only `35.235.240.0/20` (IAP) may
     reach port 22.
 - No deploy credentials live in this repo.
-- `shellcheck` installed (`make deploy-lint` must pass).
+- `shellcheck` installed (`make deploy-lint` must pass). On a Google Cloud
+  Shell, run `make cloud-shell-setup` once (or let `make deploy-cloud-shell`
+  bootstrap it); the setup is idempotent and installs missing ShellCheck and
+  Rust/Cargo packages.
 
 Smoke-test the route before deploying:
 
@@ -188,6 +191,7 @@ Cloud Shell can automate the same reviewed path without giving CI a VM
 credential:
 
 ```bash
+make cloud-shell-setup
 SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
   make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging
 ```

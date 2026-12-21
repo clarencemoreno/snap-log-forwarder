@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint build-release deploy-dry-run deploy-live deploy-cloud-shell run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell run-real-gcl validate-gcl-openspec
 
 check:
 	cargo check
@@ -23,11 +23,17 @@ test-cloud-shell-deploy:
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done
 	@echo "deploy-lint: OK"
+
+# Install or update local dependencies needed to run deployment tooling in
+# Google Cloud Shell. Missing Rust/Cargo and shellcheck are installed
+# automatically; gcloud is expected to be provided by Cloud Shell.
+cloud-shell-setup:
+	deploy/setup-cloud-shell.sh --force
 
 build-release:
 	cargo build --release --bin snap-log-forwarder
@@ -49,6 +55,7 @@ deploy-live:
 deploy-cloud-shell:
 	@test -n "$(SHA)" || { echo "usage: make deploy-cloud-shell SHA=<merged-sha> ENVIRONMENT=<staging|production>" >&2; exit 2; }
 	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
+	@deploy/setup-cloud-shell.sh
 	deploy/cloud-shell-deploy.sh \
 		--sha "$(SHA)" \
 		--environment "$(ENVIRONMENT)" \
