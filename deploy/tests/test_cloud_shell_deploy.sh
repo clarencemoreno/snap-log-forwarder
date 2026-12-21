@@ -39,7 +39,7 @@ check_failure "production requires --confirm-production" \
   "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
 check_failure "SNAP_DEPLOY_EVIDENCE_BUCKET is required" \
   "live deployment requires durable evidence" \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging
 
 STUB="$TEST_ROOT/bin"
 mkdir -p "$STUB"
@@ -94,5 +94,9 @@ grep -Fq "deploy-cloud-shell-production-main:" "$REPO_DIR/Makefile"
 grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile"
 PASS=$((PASS + 1))
 echo "ok production-main convenience target preserves confirmation"
+
+grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok evidence bucket default is configured"
 
 echo "cloud-shell-deploy tests: $PASS passed, 0 failed"

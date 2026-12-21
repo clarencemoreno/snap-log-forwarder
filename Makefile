@@ -1,5 +1,8 @@
 .PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec
 
+SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
+export SNAP_DEPLOY_EVIDENCE_BUCKET
+
 check:
 	cargo check
 
