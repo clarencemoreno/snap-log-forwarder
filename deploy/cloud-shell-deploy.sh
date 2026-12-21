@@ -135,6 +135,12 @@ fi
 
 [ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
 [ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
+
+# Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
+if [ -x "$HOME/.cargo/bin/cargo" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
 for command in git cargo rustc gcloud file sha256sum tar mktemp; do
   command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
