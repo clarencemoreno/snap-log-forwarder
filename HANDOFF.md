@@ -78,12 +78,14 @@ directory, and lock directory before building. Overrides
 (`SERVICE_NAME`, `INSTALL_DIR`, `ENV_FILE`, `GCL_LOG_NAME`) must stay
 consistent with the selected systemd unit.
 
-Staging VM lifecycle (PRs #21, #23): for `staging`, the wrapper starts the VM
-if it is `TERMINATED`/`STOPPING` (clearing any stale GCE termination schedule
-and max-run-duration first), schedules an auto-stop via a transient
-`systemd-run` timer (`STAGING_AUTO_STOP_SECS`, default `900`), and stops the
-VM again on failure if the wrapper started it. A successful staging run
-leaves the VM running until the auto-stop fires.
+Staging VM lifecycle: live staging must acquire the shared Titan-Infra
+compiler VM reservation before changing VM state. Set
+`COMPILER_VM_RESERVATION_HELPER` to the reviewed Titan-Infra
+`scripts/compiler_vm_reservation.py`. A true dry run never starts or
+stops the VM or schedules a timer; remote preflight requires an already
+running VM. Live staging refuses a running VM, retains its watchdog,
+and stops its own VM before releasing the reservation. Failed/unknown
+outcomes retain the reservation for operator reconciliation.
 
 The production rollout has not been accepted, and the Cloud Shell path has
 not yet been run end-to-end against staging. Earlier staging evidence proves
@@ -162,7 +164,7 @@ production deployment or prove the Cloud Shell wrapper end to end.
    with an explicit `GCL_PROJECT_ID`), then confirm the target map, staging
    unit and `ExecStart`, SIGINT and timeout, install/lock directories,
    IAP/OS Login and logging IAM, staging environment file, checkpoint/log
-   sink, and the evidence bucket. First run the non-mutating command:
+   sink, and the evidence bucket. When the VM is already running and remote preflight is appropriate, run the non-mutating command (it does not start the VM):
 
    ```bash
    make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1

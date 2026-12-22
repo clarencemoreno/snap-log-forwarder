@@ -208,22 +208,27 @@ To deploy the exact local `origin/main` SHA to production:
 make deploy-cloud-shell-production-main
 ```
 
-For staging, the wrapper starts `titan-compiler-vm` if it is stopped and
-installs a transient systemd shutdown timer with a default 900-second (15
-minute) delay. Set `STAGING_AUTO_STOP_SECS` to change that delay:
+Live staging uses the shared Titan-Infra compiler VM reservation. Set
+`COMPILER_VM_RESERVATION_HELPER` to the reviewed Infra checkout's
+`scripts/compiler_vm_reservation.py` after its Terraform-managed private
+lock bucket and caller permissions have been approved and provisioned.
 
 ```bash
-STAGING_AUTO_STOP_SECS=1800 make deploy-cloud-shell-staging-main
+COMPILER_VM_RESERVATION_HELPER=/path/to/titan-infra/scripts/compiler_vm_reservation.py \
+  make deploy-cloud-shell-staging-main
 ```
 
-If the wrapper starts the staging VM and deployment setup fails, it attempts
-to stop the VM immediately; successful staging runs leave the VM running only
-until the scheduled shutdown timer expires.
+The wrapper refuses an already-running compiler VM. After reserving
+a stopped VM, it clears stale GCE scheduling, starts it, and schedules
+the existing 900-second guest auto-stop (configurable within the shared
+approved limit). It stops its owned VM on exit; successful release requires
+verified termination and cleared scheduling. Failed/unknown outcomes retain
+the reservation for manual reconciliation; do not blindly retry or remove
+a lock based on elapsed time. Follow the Infra recovery contract.
 
-Before starting a stopped staging VM, the wrapper clears stale GCE
-termination-time and max-run-duration scheduling fields. This is required
-because GCE rejects reruns when a termination timestamp is already in the
-past.
+With `DRY_RUN_ONLY=1`, no lock, start, stop, scheduling changes, or
+poweroff timer are issued. Remote preflight requires an already-running
+VM; a stopped VM yields an explicit error rather than waking it.
 
 Live convenience targets default to GCS bucket
 `titan-project-10122026-snap-deploy-evidence`. Override with:

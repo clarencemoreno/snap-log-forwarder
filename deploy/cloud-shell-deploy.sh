@@ -33,6 +33,7 @@ Required for a live deploy:
 Optional target overrides:
   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, PRODUCTION_INSTANCE,
   SERVICE_NAME, INSTALL_DIR, ENV_FILE, BINARY_NAME, REMOTE_SUDO, GCL_LOG_NAME
+  COMPILER_VM_RESERVATION_HELPER (reviewed Titan-Infra compiler_vm_reservation.py; required for live staging)
 EOF
 }
 
@@ -80,6 +81,7 @@ REMOTE_SUDO="${REMOTE_SUDO:-sudo -n}"
 SNAP_DEPLOY_EVIDENCE_BUCKET="${SNAP_DEPLOY_EVIDENCE_BUCKET:-}"
 VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-60}"
 STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
+COMPILER_VM_RESERVATION_HELPER="${COMPILER_VM_RESERVATION_HELPER:-}"
 
 validate_word() {
   local label="$1" value="$2"
@@ -187,19 +189,31 @@ upload_evidence() {
 }
 
 SUCCESS=0
+VM_STARTED_BY_WRAPPER=0
+RESERVATION_RUN_ID=""
+RESERVATION_GENERATION=""
 EVIDENCE_PERSISTED=0
 MANIFEST=""
 BUILD_DIR=""
 finish() {
   local rc=$?
   trap - EXIT
-  if [ "$rc" != 0 ] || [ "$SUCCESS" != 1 ]; then
-    if [ "$ENVIRONMENT" = staging ] && [ "$VM_STARTED_BY_WRAPPER" = 1 ]; then
-      echo "stopping staging VM started by this deployment..."
-      gcloud compute instances stop "$TARGET_INSTANCE" \
-        --project="$GCP_PROJECT" \
-        --zone="$GCP_ZONE" \
-        --quiet >/dev/null 2>&1 || true
+  if [ "$ENVIRONMENT" = staging ] && [ -n "$RESERVATION_RUN_ID" ]; then
+    if [ "$VM_STARTED_BY_WRAPPER" = 1 ]; then
+      if ! reservation_verify || ! gcloud compute instances stop "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet; then
+        echo "staging shutdown unconfirmed; reservation retained" >&2
+        rc=1
+      fi
+    fi
+    if [ "$rc" = 0 ] && [ "$SUCCESS" = 1 ]; then
+      if ! python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+        --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION"; then
+        echo "reservation release unconfirmed; do not retry blindly" >&2
+        rc=1
+      fi
+    else
+      echo "failed staging run; reservation retained for operator reconciliation" >&2
     fi
   fi
   if [ "$rc" = 0 ] && [ "$SUCCESS" = 1 ] && [ "$EVIDENCE_PERSISTED" = 0 ]; then
@@ -229,7 +243,24 @@ remote_run() {
     --command "$1"
 }
 
-VM_STARTED_BY_WRAPPER=0
+reservation_verify() {
+  python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
+    --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION"
+}
+
+acquire_staging_reservation() {
+  [ "$GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE" = "portfolio-manager-485109/us-central1-a/titan-compiler-vm" ] \
+    || die "reservation guard only supports the canonical shared compiler VM"
+  [ -n "$COMPILER_VM_RESERVATION_HELPER" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
+    || die "live staging requires COMPILER_VM_RESERVATION_HELPER from reviewed Titan-Infra checkout"
+  local identity
+  identity="$(python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap --seconds "$STAGING_AUTO_STOP_SECS")" \
+    || die "compiler VM reservation unavailable; no lifecycle mutation attempted"
+  read -r RESERVATION_RUN_ID RESERVATION_GENERATION <<<"$identity"
+  [[ "$RESERVATION_RUN_ID" =~ ^[0-9a-f]{32}$ && "$RESERVATION_GENERATION" =~ ^[1-9][0-9]*$ ]] \
+    || die "invalid compiler VM reservation identity"
+}
+
 start_staging_vm_if_needed() {
   local status
   status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
@@ -240,10 +271,11 @@ start_staging_vm_if_needed() {
 
   case "$status" in
     RUNNING)
-      echo "[OK] Staging VM $TARGET_INSTANCE is already running"
+      die "refusing to take over a running staging VM"
       ;;
-    TERMINATED|STOPPING)
+    TERMINATED)
       echo "Starting staging VM $TARGET_INSTANCE..."
+      reservation_verify || die "compiler VM reservation ownership lost"
       echo "Clearing any stale GCE termination schedule..."
       gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
         --project="$GCP_PROJECT" \
@@ -252,12 +284,13 @@ start_staging_vm_if_needed() {
         --clear-max-run-duration \
         --quiet \
         || die "failed to clear stale termination schedule on $TARGET_INSTANCE"
+      reservation_verify || die "compiler VM reservation ownership lost"
+      VM_STARTED_BY_WRAPPER=1 # Start outcome can be uncertain; cleanup must reconcile.
       gcloud compute instances start "$TARGET_INSTANCE" \
         --project="$GCP_PROJECT" \
         --zone="$GCP_ZONE" \
         --quiet \
         || die "failed to start staging VM $TARGET_INSTANCE"
-      VM_STARTED_BY_WRAPPER=1
       ;;
     *)
       die "staging VM $TARGET_INSTANCE has unsupported state: $status"
@@ -268,6 +301,7 @@ start_staging_vm_if_needed() {
 schedule_staging_auto_stop() {
   local waited=0
   while [ "$waited" -lt 120 ]; do
+    reservation_verify || die "compiler VM reservation ownership lost"
     if remote_run "
 set -eu
 sudo -n systemd-run \
@@ -286,8 +320,16 @@ sudo -n systemd-run \
 }
 
 if [ "$ENVIRONMENT" = staging ]; then
-  start_staging_vm_if_needed
-  schedule_staging_auto_stop
+  if [ "$DRY_RUN_ONLY" = 1 ]; then
+    status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)')" \
+      || die "cannot inspect staging VM"
+    [ "$status" = RUNNING ] || die "read-only dry run requires an already-running staging VM; VM was not started"
+  else
+    acquire_staging_reservation
+    start_staging_vm_if_needed
+    schedule_staging_auto_stop
+  fi
 fi
 
 echo "deployment intent:"
@@ -378,6 +420,9 @@ read -r CONFIRM
 
 DEPLOYED_AT="$(date -u +%FT%TZ)"
 echo "[4/6] Deploying and running the reviewed atomic installer..."
+if [ "$ENVIRONMENT" = staging ]; then
+  reservation_verify || die "compiler VM reservation ownership lost"
+fi
 env "${DEPLOY_ENV[@]}" "$REPO_DIR/deploy/deploy.sh" "$FULL_SHA"
 echo "[OK] Installer completed with a confirmed success marker"
 
@@ -423,7 +468,11 @@ done
   || die "no Cloud Logging record for $GCL_LOG_NAME appeared after $DEPLOYED_AT"
 
 echo "[OK] Post-deployment Cloud Logging record observed"
-echo "[OK] Deployment acceptance complete"
-upload_evidence success
-EVIDENCE_PERSISTED=1
+if [ "$ENVIRONMENT" = staging ]; then
+  echo "[OK] Deployment checks complete; finalizing owned VM lifecycle and evidence"
+else
+  echo "[OK] Deployment acceptance complete"
+  upload_evidence success
+  EVIDENCE_PERSISTED=1
+fi
 SUCCESS=1

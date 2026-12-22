@@ -1,0 +1,4 @@
+- [x] Require the Infra reservation for canonical live staging and verify before lifecycle changes.
+- [x] Make staging dry-run non-mutating; refuse a stopped VM.
+- [x] Test conflict, missing guard and running/stopped dry-run paths with stubs.
+- [ ] After Infra PR review and provisioning, run controlled staging acceptance including owned shutdown, failure retention and recovery.
