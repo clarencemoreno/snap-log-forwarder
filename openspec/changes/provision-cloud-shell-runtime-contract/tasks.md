@@ -44,20 +44,31 @@ staging acceptance gates production migration.
 - [ ] 1.5 Add focused tests covering: `--preflight-only` success and each
       failing check (stubbed per check), proof that preflight-only never
       invokes `deploy.sh`, `gcloud compute scp`, VM start, or auto-stop
-      scheduling, and the dry-run confirmation exemption.
+      scheduling, the dry-run confirmation exemption, and competing-owner
+      refusal for the reservation guard (acquire failure, ownership lost
+      mid-run, release only after confirmed stop).
 - [ ] 1.6 Run locally: `make test-cloud-shell-deploy`, `make deploy-lint`,
       `make test-deploy`. All must pass before any VM work.
 
-## 2. Staging provisioning
+## 2. Staging provisioning (inside an owned reservation session)
 
-- [ ] 2.1 Start `titan-compiler-vm` if `TERMINATED`/`STOPPING` (clearing any
-      stale termination schedule first, as PR #23 does).
+All mutating staging work runs inside an owned session using the merged
+shared compiler-VM reservation (`COMPILER_VM_RESERVATION_HELPER`, Titan-Infra
+`compiler_vm_reservation.py`, PR #25). Refuse `RUNNING`/`STOPPING` VMs
+owned by someone else — never take over another run.
+
+- [ ] 2.1 Acquire the reservation (atomic GCS create) before clearing any
+      termination schedules, starting the VM, provisioning, or running the
+      direct failure drill. Verify ownership before every mutation; retain
+      the reservation on ambiguous or failing cleanup.
 - [ ] 2.2 Run `deploy/provision.sh` on the VM with an explicit
       `GCL_PROJECT_ID=portfolio-manager-485109`. Confirm it creates
-      `/opt/snap-staging`, `/run/lock/snap-deploy`, the `0600` EnvironmentFile
-      skeleton with the six canonical keys, and the staging unit — and does
-      not start the service. Note: `provision.sh` installs the Rust toolchain
-      via rustup only if `cargo` is missing (`provision.sh:151-162`).
+      `/opt/snap-staging`, the `0600` EnvironmentFile skeleton with the six
+      canonical keys, and the staging unit — and does not start the service.
+      Note: `provision.sh` installs the Rust toolchain via rustup only if
+      `cargo` is missing (`provision.sh:151-162`), and must provision
+      `/etc/tmpfiles.d/snap-deploy.conf` (`d /run/lock/snap-deploy 0755
+      root root -`) and apply it with `systemd-tmpfiles --create`.
 - [ ] 2.2a If staging has a pre-existing non-conforming EnvironmentFile or
       unit, `provision.sh` will refuse to repair it: stop, back up the
       existing files with checksums, and decide explicitly (repair by hand
@@ -67,26 +78,41 @@ staging acceptance gates production migration.
       `STARTUP_POLICY=backfill` (`provision.sh:200-210`). Make no manual
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
-- [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell; all checks
-      must pass. Save the diagnostic output as evidence.
-- [ ] 2.5 Run the dry-run:
-      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`
-      (or `make deploy-cloud-shell-staging-main` only after a dry-run passes).
-      Confirm no binary, service, or config change (the VM may be started
-      and its auto-stop scheduled, as in the existing dry-run path).
-- [ ] 2.6 Live staging deploy (staging target only, isolated config).
+- [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
+      owned session**; all checks must pass. Save the diagnostic output as
+      evidence.
+- [ ] 2.5 Run the dry-run **inside the owned session**:
+      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`.
+      The dry-run itself must never start the VM or arm a timer (merged
+      PR #25 behavior: it requires an already-running VM). Confirm no
+      binary, service, or config change.
+- [ ] 2.6 Stop the VM and confirm `TERMINATED` with no termination
+      schedule, then release the reservation. Only then run the live
+      staging deploy, which acquires its own reservation:
+      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging`.
       Require all six wrapper steps, `/proc/<MainPID>/exe` digest matching
-      the manifest, a fresh staging Cloud Logging record, and checkpoint
-      meta that changed between the pre-deploy capture (task 1.1) and the
-      post-deploy verification.
-- [ ] 2.7 Forced health-failure drill on staging: inject the failure by
-      running `deploy.sh` directly with a failing `HEALTH_CHECK_CMD`
-      (the wrapper does not expose it through `DEPLOY_ENV`), or add a
-      wrapper pass-through first. Expected marker depends on install state:
-      `first_install_stopped` if no prior binary exists, `rollback=restored`
-      if one does. Confirm non-zero exit, the expected marker, and that
-      forwarding resumes after a subsequent successful deploy.
-- [ ] 2.8 Check off the corresponding unchecked items in
+      the manifest, and checkpoint meta that changed between the pre-deploy
+      capture (task 1.1) and the post-deploy verification.
+- [ ] 2.7 Prove delivery with a canary: once the running PID digest
+      matches the manifest, append a uniquely identified harmless synthetic
+      JSONL record through an approved watched source. Query the expected
+      project/log/source for that exact ID with bounded polling; capture
+      its delivery and the relevant source checkpoint offset reaching or
+      passing the canary's end position. A log newer than `DEPLOYED_AT` or
+      a checkpoint size/mtime change alone is not sufficient.
+- [ ] 2.8 Forced health-failure drill on staging, inside an owned
+      reservation session: inject the failure by running `deploy.sh`
+      directly with a failing `HEALTH_CHECK_CMD` (the wrapper does not
+      expose it through `DEPLOY_ENV`), or add a wrapper pass-through first.
+      Expected marker depends on install state: `first_install_stopped` if
+      no prior binary exists, `rollback=restored` if one does. Confirm
+      non-zero exit, the expected marker, and that forwarding resumes after
+      a subsequent successful deploy. Stop and release the reservation
+      (retaining it on ambiguous cleanup).
+- [ ] 2.9 Cold-stop/start acceptance: stop and start the staging VM and
+      confirm `/run/lock/snap-deploy` is recreated by tmpfiles and strict
+      preflight still passes.
+- [ ] 2.10 Check off the corresponding unchecked items in
       `openspec/changes/cloud-shell-deploy/tasks.md` with evidence links.
 
 ## 3. Production migration (only after Phase 2 passes)
@@ -97,26 +123,39 @@ staging acceptance gates production migration.
       and test it locally with stubbed `systemctl`/`sudo` (harness tests,
       no VM access). Cover: already-migrated refusal, missing/unreadable
       backup refusal, `sudo -n` failure, legacy-key refusal, checkpoint
-      preservation, no service start/stop, and the restore procedure.
+      preservation, no service start/stop by the migration, executable
+      seeding (digest match/mismatch, conflicting target), tmpfiles
+      provisioning, the restore procedure, an unexpected restart after
+      migration, and a failed first deploy from a legacy running service.
 - [ ] 3.3 On `portfolio-manager-rust`, back up the current unit and
       EnvironmentFile to `/root/snap-migration-backups/<UTC-timestamp>/`
       (root-owned `0700`) with `SHA256SUMS`; verify each backup by
       re-reading it with a privileged snapshot and comparing digests
       before proceeding. Record filenames and digests only.
-- [ ] 3.4 Create `/opt/snap`, `/run/lock/snap-deploy`, and `/etc/snap` if
-      absent with `sudo -n install -d -o root -g root -m 0755` (idempotent;
-      do not overwrite existing content; abort on a non-root-owned or
-      group/other-writable lock dir).
-- [ ] 3.5 Migrate the EnvironmentFile to `/etc/snap/env` per `design.md` §3:
+- [ ] 3.4 Create `/opt/snap` and `/etc/snap` if absent with
+      `sudo -n install -d -o root -g root -m 0755` (idempotent; do not
+      overwrite existing content). Provision
+      `/etc/tmpfiles.d/snap-deploy.conf` (`d /run/lock/snap-deploy 0755
+      root root -`) and apply it with `systemd-tmpfiles --create`;
+      refuse symlinks or unsafe ownership/modes.
+- [ ] 3.5 Migrate the EnvironmentFile to `/etc/snap/env` per `design.md` §4:
       root-owned mode `0600`, six canonical keys, `SOURCE_PATHS`,
       `CHECKPOINT_PATH`, `STARTUP_POLICY`, and `GCL_PROJECT_ID` carried
       over, `GCL_LOG_NAME=titan-trader-diagnostics`. Print key names only.
-- [ ] 3.6 Rewrite only `ExecStart`, `EnvironmentFile`, `KillSignal`, and
-      `TimeoutStopSec` in the unit (preserving `User`/`Group`/`Restart`/
-      `After`/`WantedBy`), then `systemctl daemon-reload`. Do not start/stop
-      the service in this step.
+- [ ] 3.6 Seed `/opt/snap/snap-log-forwarder` per `design.md` §2: verify
+      the running executable digest matches the on-disk legacy binary,
+      serialize with the install lock, copy via same-directory temp +
+      digest verification + atomic rename, and refuse a conflicting
+      existing target. Then rewrite only `ExecStart`, `EnvironmentFile`,
+      `KillSignal`, and `TimeoutStopSec` in the unit (preserving
+      `User`/`Group`/`Restart`/`After`/`WantedBy` and any `ExecStart`
+      arguments; refuse unsupported drop-in layouts), then
+      `systemctl daemon-reload`. Do not start/stop the service in this step.
 - [ ] 3.7 Verify the checkpoint file still exists at its recorded path and
-      its mtime/size are unchanged by the migration.
+      its identity is unchanged by the migration. Its mtime/size may
+      legitimately advance because the old forwarder remains active —
+      record before/after meta and confirm monotonic progress, not strict
+      equality.
 - [ ] 3.8 Run `--preflight-only` for production from Cloud Shell; all
       checks must pass. Save diagnostic output as evidence. Expect
       `systemctl show` to reflect the new unit while the running process
@@ -133,12 +172,18 @@ staging acceptance gates production migration.
       `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=production CONFIRM_PRODUCTION=1`
       and type `DEPLOY` at the prompt.
 - [ ] 4.3 Require all six wrapper steps, `/proc/<MainPID>/exe` digest
-      matching the manifest, a fresh `titan-trader-diagnostics` record, and
-      checkpoint meta that changed between the pre-deploy capture and the
-      post-deploy verification.
-- [ ] 4.4 Confirm the evidence bundle was uploaded and contains the
+      matching the manifest, and checkpoint meta that changed between the
+      pre-deploy capture and the post-deploy verification.
+- [ ] 4.4 Prove delivery with a canary (same as task 2.7): append a
+      uniquely identified harmless synthetic JSONL record through an
+      approved watched source, query the expected project/log/source for
+      that exact ID with bounded polling, and capture its delivery plus
+      the relevant source checkpoint offset reaching or passing the
+      canary's end position. Test unrelated-log, idle-source, delayed
+      delivery, and replay cases in the harness.
+- [ ] 4.5 Confirm the evidence bundle was uploaded and contains the
       preflight diagnostic, deploy log, and verification results.
-- [ ] 4.5 Record the accepted production SHA and evidence path in
+- [ ] 4.6 Record the accepted production SHA and evidence path in
       `openspec/changes/cloud-shell-deploy/tasks.md`.
 
 ## 5. Close-out

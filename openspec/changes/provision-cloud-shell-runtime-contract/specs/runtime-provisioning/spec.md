@@ -36,6 +36,21 @@ install directory, lock directory, EnvironmentFile, and systemd unit.
 - **WHEN** the production target already matches the Cloud Shell contract
 - **THEN** the migration exits non-zero without modifying any file
 
+#### Scenario: Migration seeds the new executable before publishing the unit
+
+- **WHEN** the production migration rewrites the unit
+- **THEN** it first verifies the running executable digest matches the
+  on-disk legacy binary and seeds `/opt/snap/snap-log-forwarder` with a
+  digest-verified copy of those exact bytes, refusing a conflicting target
+- **AND** it never publishes a unit pointing to a missing executable
+
+#### Scenario: Lock directory survives reboot
+
+- **WHEN** either environment is provisioned or migrated
+- **THEN** `/etc/tmpfiles.d/snap-deploy.conf` recreates
+  `/run/lock/snap-deploy` root-owned mode `0755` on every boot
+- **AND** strict preflight still passes after a cold stop/start
+
 #### Scenario: Migration restores from backups on failure
 
 - **WHEN** any migration step fails after the first mutation
@@ -76,18 +91,43 @@ preflight checks pass or fail.
 - **WHEN** a live deploy completes
 - **THEN** the pre-deploy and post-deploy `CHECKPOINT_PATH` size/mtime are
   both recorded in evidence and compared
+- **AND** migration verifies checkpoint identity and monotonic progress,
+  not strict mtime equality, because the old forwarder may advance it
+
+#### Scenario: Canary proves exact delivery
+
+- **WHEN** the running PID digest matches the manifest
+- **THEN** a uniquely identified synthetic JSONL record is appended through
+  an approved watched source and its exact ID is found in the expected
+  project/log/source with bounded polling
+- **AND** the relevant source checkpoint offset reaches or passes the
+  canary's end position
+- **AND** a log newer than `DEPLOYED_AT` or a checkpoint size/mtime change
+  alone is not accepted as proof
 
 ### Requirement: Staging Acceptance Gates Production
 
 Production migration and deployment SHALL NOT proceed until staging has
 passed the same provisioning and acceptance flow, including the
-health-failure drill.
+health-failure drill, and all mutating staging work SHALL run inside an
+owned shared compiler-VM reservation session.
 
 #### Scenario: Staging acceptance precedes production
 
 - **WHEN** staging has passed `--preflight-only`, a `DRY_RUN_ONLY=1` run,
-  a live deploy with digest and Cloud Logging verification, and the
-  health-failure drill with the expected marker for its install state
+  a live deploy with digest and Cloud Logging verification, the canary
+  delivery proof, and the health-failure drill with the expected marker
+  for its install state
 - **THEN** production migration may proceed with explicit approval
 - **WHEN** staging has not passed those checks
 - **THEN** production migration and deployment remain blocked
+
+#### Scenario: Staging mutations require an owned reservation
+
+- **WHEN** any staging mutation is requested (schedule clearing, VM start,
+  provisioning, direct failure drill)
+- **THEN** the reservation is acquired and ownership verified first, and
+  `RUNNING`/`STOPPING` VMs owned by someone else are refused
+- **AND** the VM is stopped and confirmed `TERMINATED` with no schedule
+  before the reservation is released, retaining it on ambiguous cleanup
+- **AND** dry-run and `--preflight-only` never start the VM or arm a timer

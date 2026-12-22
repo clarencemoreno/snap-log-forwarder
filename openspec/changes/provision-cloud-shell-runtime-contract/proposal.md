@@ -50,13 +50,23 @@ gate.
 
 ## What Changes
 
-### 1. Staging provisioning (fresh contract)
-- Document and script the staging sequence: start VM if needed, run
-  `deploy/provision.sh` on the VM with an explicit `GCL_PROJECT_ID`, verify
-  the generated skeleton (it already sets `SINK_PROVIDER=gcp`,
-  `GCL_LOG_NAME=snap-log-forwarder-staging`, `STARTUP_POLICY=backfill` —
-  no manual edits unless a value is genuinely wrong), then run the
-  non-mutating dry-run before any live deploy.
+### 1. Staging provisioning (fresh contract, inside an owned reservation session)
+- All mutating staging work runs inside an owned session using the merged
+  shared compiler-VM reservation (`COMPILER_VM_RESERVATION_HELPER`, Titan-Infra
+  `compiler_vm_reservation.py`, PR #25): acquire before clearing schedules,
+  starting, provisioning, or running the direct failure drill; verify
+  ownership before every mutation; stop and confirm `TERMINATED` with no
+  schedule before release; retain the reservation on ambiguous/failing
+  cleanup. Refuse `RUNNING`/`STOPPING` VMs owned by someone else.
+- Document and script the staging sequence: run `deploy/provision.sh` on the
+  VM with an explicit `GCL_PROJECT_ID`, verify the generated skeleton (it
+  already sets `SINK_PROVIDER=gcp`, `GCL_LOG_NAME=snap-log-forwarder-staging`,
+  `STARTUP_POLICY=backfill` — no manual edits unless a value is genuinely
+  wrong), provision `/etc/tmpfiles.d/snap-deploy.conf` so
+  `/run/lock/snap-deploy` is recreated on every boot, then run
+  `--preflight-only` and the dry-run **inside the owned session** (the
+  dry-run itself never starts the VM or arms a timer), then stop/release
+  before the live wrapper acquires its own reservation.
 - If staging has a pre-existing non-conforming EnvironmentFile or unit,
   `provision.sh` refuses to repair it: stop, back up, and decide explicitly
   (see `tasks.md` 2.2a) — never force the provisioner.
@@ -64,13 +74,17 @@ gate.
 ### 2. Production migration (legacy → contract, in place)
 - Full design in `design.md` (this directory). In summary: back up the
   current unit and EnvironmentFile with checksums to a root-owned
-  timestamped directory; create `/opt/snap`, `/run/lock/snap-deploy`, and
-  `/etc/snap` root-owned mode `0755` if absent; migrate the EnvironmentFile
-  to `/etc/snap/env` (root-owned, mode `0600`, six canonical keys, values
-  carried over from the legacy file, never printed); rewrite only
-  `ExecStart`, `EnvironmentFile`, `KillSignal`, and `TimeoutStopSec` in the
-  unit, preserving `User`/`Group`/`Restart`/`After`/`WantedBy`; then
-  `systemctl daemon-reload`.
+  timestamped directory; create `/opt/snap` and `/etc/snap` root-owned
+  mode `0755` if absent and provision `/etc/tmpfiles.d/snap-deploy.conf`
+  so `/run/lock/snap-deploy` is recreated on every boot; migrate the
+  EnvironmentFile to `/etc/snap/env` (root-owned, mode `0600`, six
+  canonical keys, values carried over from the legacy file, never
+  printed); seed `/opt/snap/snap-log-forwarder` with a digest-verified
+  copy of the running legacy binary before publishing the unit (so a
+  failed first deploy restores the prior binary); rewrite only
+  `ExecStart`, `EnvironmentFile`, `KillSignal`, and `TimeoutStopSec` in
+  the unit, preserving `User`/`Group`/`Restart`/`After`/`WantedBy` and
+  any `ExecStart` arguments; then `systemctl daemon-reload`.
 - The migration never starts, stops, or restarts the service, never deletes
   or resets the checkpoint, and refuses if the target already matches the
   contract, if a backup is missing/unreadable, or if `sudo -n` fails.
@@ -91,9 +105,10 @@ gate.
   per check and exits non-zero on any failure.
 - `--preflight-only` bypasses `start_staging_vm_if_needed` and
   `schedule_staging_auto_stop` entirely — no VM start, no timer, no build,
-  no transfer, no config change. "VM unchanged" for dry-runs means no
-  binary, service, or config change; the existing dry-run path may still
-  start a stopped staging VM and schedule its auto-stop.
+  no transfer, no config change. The dry-run likewise never starts the VM
+  or arms a timer (merged PR #25: it requires an already-running VM, which
+  the owned provisioning session provides). "VM unchanged" for dry-runs
+  means no binary, service, or config change.
 - Move evidence-directory initialization and the `finish` trap before the
   host/SHA/auth checks so early failures are captured in evidence too.
 - Exempt `DRY_RUN_ONLY=1` and `--preflight-only` from the production
@@ -105,9 +120,12 @@ gate.
 
 ### 4. Acceptance
 - Staging: dry-run passes, then a live staging deploy passes all six
-  wrapper steps, `/proc/<MainPID>/exe` digest matches the manifest, a fresh
-  staging Cloud Logging record arrives, checkpoint meta changes
-  before→after, and a forced health failure produces the expected marker
+  wrapper steps, `/proc/<MainPID>/exe` digest matches the manifest,
+  checkpoint meta changes before→after, and a uniquely identified canary
+  record is delivered to the expected project/log/source with its source
+  checkpoint offset reaching or passing the canary's end position (a log
+  newer than `DEPLOYED_AT` or a checkpoint size/mtime change alone is not
+  sufficient), and a forced health failure produces the expected marker
   for the actual install state (`first_install_stopped` if no prior binary,
   `rollback=restored` if one exists).
 - Production: migration + dry-run pass, then a live production deploy only

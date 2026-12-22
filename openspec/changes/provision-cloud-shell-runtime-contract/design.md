@@ -15,12 +15,35 @@ change. It is normative for `tasks.md` Phase 3.
   migration. The operator confirms the backup directory path and digests
   (filenames only) before proceeding.
 
-## 2. Unit template
+## 2. Seed the new executable before publishing the unit
+
+Never publish a unit pointing to a missing executable. Before
+`daemon-reload`:
+
+1. Verify the legacy running executable: digest of `/proc/<MainPID>/exe`
+   must equal the digest of the on-disk legacy binary.
+2. Serialize with the install lock (`/run/lock/snap-deploy`, see §4) so a
+   concurrent installer cannot swap the binary mid-migration.
+3. Seed `/opt/snap/snap-log-forwarder` with a root-owned executable copy
+   of those exact bytes via same-directory temp + digest verification +
+   atomic rename. Refuse if the target already exists with different
+   bytes; if it exists with identical bytes, leave it.
+4. Validate the migrated environment with the old binary and the
+   effective unit (e.g. `systemd-analyze verify` if available, plus a
+   dry parse of the new EnvironmentFile as data).
+
+Seeding matters for rollback: `install.sh` sets `HAD_LIVE` from the new
+path (`install.sh:273`), so a seeded prior binary makes a failed first
+deployment restore the prior binary instead of `first_install_stopped`.
+
+## 3. Unit template
 
 The migration does **not** write a fresh unit from a template. It edits
 the existing unit in place, changing only:
 
-- `ExecStart` → `/opt/snap/snap-log-forwarder`
+- `ExecStart` → `/opt/snap/snap-log-forwarder` (preserving any existing
+  arguments; if the legacy `ExecStart` has arguments or drop-ins that
+  cannot be carried over, refuse and report the unsupported layout)
 - `EnvironmentFile` → `/etc/snap/env`
 - `KillSignal` → `SIGINT`
 - `TimeoutStopSec` → `45s` (if absent or zero/infinite)
@@ -31,7 +54,7 @@ temp copy, validated (the four fields above, plus `systemd-analyze
 verify` if available), then atomically moved into place, followed by
 `systemctl daemon-reload`.
 
-## 3. EnvironmentFile migration
+## 4. EnvironmentFile migration
 
 - Parse the legacy file as data (never sourced), using the same canonical
   six-key rules as `provision.sh` (`SINK_PROVIDER`, `SOURCE_PATHS`,
@@ -47,39 +70,51 @@ verify` if available), then atomically moved into place, followed by
 - Write `/etc/snap/env` via privileged `mktemp` (mode `0600` from
   creation), validate the snapshot, then atomically move it into place.
 
-## 4. Directory creation
+## 5. Directory creation and boot-time lock recreation
 
-`/opt/snap`, `/run/lock/snap-deploy`, and `/etc/snap` are created with
-`sudo -n install -d -o root -g root -m 0755` (matching `provision.sh:165`
-and the `install.sh:93-98` lock-dir requirements). Existing directories
-are left untouched; a non-root-owned or group/other-writable lock dir
-aborts the migration.
+`/opt/snap` and `/etc/snap` are created with
+`sudo -n install -d -o root -g root -m 0755` (matching `provision.sh:165`).
+Existing directories are left untouched.
 
-## 5. Restore procedure
+`/run` is volatile, so `/run/lock/snap-deploy` must be recreated on every
+boot. Provision `/etc/tmpfiles.d/snap-deploy.conf` containing
+`d /run/lock/snap-deploy 0755 root root -`, apply it with
+`systemd-tmpfiles --create` for the current boot, and refuse symlinks or
+unsafe ownership/modes. This applies to both environments (staging via
+`provision.sh`, production via the migration). Temporary state is deleted
+only in tests, never on the VMs.
+
+## 6. Restore procedure
 
 If any step after the first mutation fails, or if `--preflight-only`
-fails after migration, restore in this order:
+fails after migration, restore the complete prior configuration and
+service health in this order:
 
 1. Restore the unit from the backup (`sudo -n cp` + `daemon-reload`).
 2. Restore the legacy EnvironmentFile from the backup.
-3. Verify `systemctl show` matches the backup digests and that the
+3. Remove the seeded `/opt/snap/snap-log-forwarder` only if it was
+   created by this migration run (recorded in the backup manifest).
+4. Verify `systemctl show` matches the backup digests and that the
    running process is still the pre-migration binary (the migration never
    stopped it, so restore is config-only).
-4. Record the restore in evidence; do not attempt a deploy.
+5. Record the restore in evidence; do not attempt a deploy.
 
 The restore path is covered by harness tests (task 3.2) before any
-production run.
+production run, including an unexpected restart after migration and a
+failed first deploy from a legacy running service.
 
-## 6. Expected post-migration state
+## 7. Expected post-migration state
 
 After `daemon-reload`, `systemctl show` reflects the new unit, but the
 running process still executes `/usr/local/bin/snap-log-forwarder` until
 the first live deploy. `--preflight-only` and `DRY_RUN_ONLY=1` must pass
 in this state; they do not require the new binary to be running.
 
-## 7. Refusals
+## 8. Refusals
 
 The migration exits non-zero without modifying any file when: the target
 already matches the contract; `sudo -n` fails; a backup is missing or
-unreadable; the legacy file contains legacy/non-canonical keys; or the
-checkpoint file recorded in the legacy file does not exist.
+unreadable; the legacy file contains legacy/non-canonical keys; the
+legacy `ExecStart` has arguments or drop-ins that cannot be carried over;
+the running executable digest does not match the on-disk legacy binary;
+or the checkpoint file recorded in the legacy file does not exist.
