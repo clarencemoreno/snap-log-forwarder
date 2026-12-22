@@ -3,10 +3,17 @@
 This document gives a new assistant enough project context to continue the
 remaining engineering and deployment work without relying on chat history.
 
-**Repository snapshot:** `origin/main` at `8017d627ec4b8d34057e54105b5fe400be9051bd`
-(merge of PR #15, Cloud Shell deployment command). Always fetch and check the
+**Repository snapshot:** `origin/main` at
+`f5514b87a4e0f043b027486ef7e26d6a53bf4a2e` (merge of PR #23, "Clear expired
+staging VM termination schedule", 2026-12-21). Always fetch and check the
 current `main` and current PR heads before acting; several reviews in this
 project were invalidated by later pushes.
+
+**State at this snapshot:** all PRs #1–#23 are merged; there are no open PRs
+(`gh pr list --state open` is empty). The repo has no GitHub Actions workflow
+or normal CI checks — treat author-reported test totals in PR comments as
+claims for that SHA, not as CI status. Run/check the current revision before
+relying on a number.
 
 ## Mission and design intent
 
@@ -39,7 +46,7 @@ The main design choices are:
 
 ## Environments and vocabulary
 
-The current Cloud Shell wrapper maps `staging` to `titan-compiler-vm` and
+The Cloud Shell wrapper maps `staging` to `titan-compiler-vm` and
 `production` to `portfolio-manager-rust` (see `deploy/cloud-shell-deploy.sh`).
 The compiler VM historically served as the amd64 builder and is also the
 staging runtime target. Cloud Shell now builds the selected merged SHA from a
@@ -47,7 +54,39 @@ clean archive on an x86-64 Linux host, then deploys to the selected VM. Do not
 confuse the **build/orchestration host** with the **runtime target** when
 following older runbook text.
 
-The production rollout has not been accepted. Earlier staging evidence proves
+Defaults (PR #22, in both the `Makefile` and the wrapper):
+
+- `GCP_PROJECT=portfolio-manager-485109`, `GCP_ZONE=us-central1-a`
+- `STAGING_INSTANCE=titan-compiler-vm`, `PRODUCTION_INSTANCE=portfolio-manager-rust`
+- Evidence bucket default (PR #20, `Makefile` only):
+  `SNAP_DEPLOY_EVIDENCE_BUCKET=titan-project-10122026-snap-deploy-evidence`.
+  The wrapper itself still requires the variable for a live deploy; the
+  `Makefile` exports its default. Override it explicitly if a different
+  approved bucket is needed.
+
+Environment-specific runtime contract (PR #17, aligned with
+`deploy/provision.sh` for staging):
+
+| Environment | Service | Install path | EnvironmentFile | Cloud Logging log |
+| --- | --- | --- | --- | --- |
+| staging | `snap-log-forwarder-staging` | `/opt/snap-staging` | `/etc/default/snap-log-forwarder-staging` | `snap-log-forwarder-staging` |
+| production | `snap-log-forwarder` | `/opt/snap` | `/etc/snap/env` | `titan-trader-diagnostics` |
+
+The wrapper preflights the unit's `EnvironmentFiles` (must include the
+selected file), `ExecStart`, `KillSignal` (SIGINT), stop timeout, install
+directory, and lock directory before building. Overrides
+(`SERVICE_NAME`, `INSTALL_DIR`, `ENV_FILE`, `GCL_LOG_NAME`) must stay
+consistent with the selected systemd unit.
+
+Staging VM lifecycle (PRs #21, #23): for `staging`, the wrapper starts the VM
+if it is `TERMINATED`/`STOPPING` (clearing any stale GCE termination schedule
+and max-run-duration first), schedules an auto-stop via a transient
+`systemd-run` timer (`STAGING_AUTO_STOP_SECS`, default `900`), and stops the
+VM again on failure if the wrapper started it. A successful staging run
+leaves the VM running until the auto-stop fires.
+
+The production rollout has not been accepted, and the Cloud Shell path has
+not yet been run end-to-end against staging. Earlier staging evidence proves
 the direct deploy path and rollback mechanics; it does not authorize a
 production deployment or prove the Cloud Shell wrapper end to end.
 
@@ -68,11 +107,27 @@ production deployment or prove the Cloud Shell wrapper end to end.
   mode, manifest checks, strict ELF executable/PIE checks, lock/marker rules,
   and installer rollback flow. The merged mainline is the source of truth; old
   PR #9 review comments refer to historical heads.
-- `deploy/cloud-shell-deploy.sh` (PR #15) is now on main. It checks an exact
-  merged SHA and environment, preflights the target without changing it,
-  builds/tests and emits a manifest, requires a dry-run before live deployment,
-  calls the existing deploy scripts, verifies the running binary and a fresh
-  Cloud Logging record, and uploads sanitized evidence to a required bucket.
+- `deploy/cloud-shell-deploy.sh` (PR #15) is on main, hardened since:
+  - PR #17 aligned the staging runtime contract (service, install dir,
+    EnvironmentFile, log name) with `deploy/provision.sh`.
+  - PR #18 added `deploy/setup-cloud-shell.sh` (idempotent dependency
+    bootstrap: shellcheck/git/file/curl/coreutils/tar, Rust via rustup;
+    `gcloud` expected from Cloud Shell) and the `make cloud-shell-setup`
+    target. `make deploy-cloud-shell*` runs it first.
+  - PR #19 added `make deploy-cloud-shell-staging-main` and
+    `make deploy-cloud-shell-production-main`, which resolve `origin/main`
+    themselves (no `SHA`/`ENVIRONMENT` arguments).
+  - PR #20 set the default evidence bucket in the `Makefile`.
+  - PR #21 added staging VM start/auto-stop lifecycle; PR #23 clears stale
+    termination schedules before starting a stopped staging VM.
+  - PR #22 set the GCP project/zone defaults.
+- `deploy/provision.sh` (PR #12, merged `d6cb19b`) is now on main. It is the
+  idempotent staging provisioner: creates the lock dir, install/state dirs,
+  EnvironmentFile skeleton (root-owned mode `0600`, no secret values, six
+  expected keys — `SINK_PROVIDER=gcp`, `SOURCE_PATHS`, `GCL_PROJECT_ID`,
+  `GCL_LOG_NAME`, `CHECKPOINT_PATH`, `STARTUP_POLICY=backfill`), and the
+  systemd unit (only if absent; never started). `GCL_PROJECT_ID` is required
+  and has no default. It never clobbers an existing EnvironmentFile.
 - Production requires `CONFIRM_PRODUCTION=1` plus an interactive `DEPLOY`
   response. No service-account JSON key belongs in this flow.
 - The direct staging run in `openspec/changes/compiler-vm-deploy/tasks.md`
@@ -85,65 +140,63 @@ production deployment or prove the Cloud Shell wrapper end to end.
   aarch64: 34 passed, 0 failed, 2 skipped. OpenSpec task 3.2 remains unchecked
   pending amd64 evidence or explicit acceptance of the aarch64 run.
 
-## Current PRs and review state
+## Merged since the previous handoff (PR #16)
 
-| PR | State at handoff | What the next LLM should know |
+| PR | Merge | What it changed |
 |---|---|---|
-| #12 `build: staging provisioner carries the GCP sink environment contract` | Open, draft, head `4083c0ecfcf5a27ea708ff96e63a34431df84eed` | Adds `deploy/provision.sh` and the staging EnvironmentFile contract. `provision.sh` is **not on main yet**. Earlier Sol reviews found and helped fix permission, no-clobber, parser, and test issues. The current head is later than the last reviewed head (`a22289b`); get a fresh review before merge. Check latest comments and exact diff; do not assume old findings still apply. GitHub had no checks/formal review for the latest SHA at this snapshot. |
-| #3 `fix: use GET for GCE metadata tokens and deploy Titan diagnostics forwarder` | Open, head `7652eec` | Its metadata GET fix is already merged separately by #10. The PR still carries README, systemd/deployment docs, and a production deployment claim. Decide whether to rebase/extract remaining useful docs or close it as superseded. Verify any production claims directly before treating them as current state. |
-| #15 `feat: add Cloud Shell deployment command` | Merged into main as `8017d62` | Wrapper implementation and focused harness are present; real staging execution and durable acceptance evidence remain pending. |
-| #14 automation options | Merged documentation | GitHub Actions deployment remains deferred; use the decision record and revisit triggers in `openspec/changes/compiler-vm-deploy/design.md`. |
-| #9 deployment scripts/IAP | Merged | Use current main scripts, not a historical reviewed head. |
-
-The repo has no GitHub Actions workflow or normal CI checks. Treat author-reported
-test totals in PR comments as claims for that SHA, not as CI status. PR #12's
-counts changed over review rounds; run/check the current revision before
-relying on a number.
+| #12 | `d6cb19b` | Staging provisioner (`deploy/provision.sh`) + GCP sink EnvironmentFile contract. |
+| #16 | `df0cb77` | This handoff document (previous version). |
+| #17 | `3e29cf8` | Cloud Shell staging runtime contract aligned with `provision.sh`. |
+| #18 | `aa6302d` | Cloud Shell dependency bootstrap (`deploy/setup-cloud-shell.sh`). |
+| #19 | `1feee4e` | `origin/main` convenience targets: `deploy-cloud-shell-staging-main`, `deploy-cloud-shell-production-main`. |
+| #20 | `b3be684` | Default evidence bucket in the `Makefile`. |
+| #21 | `49c1fd6` | Staging VM lifecycle: start if stopped, auto-stop timer, stop-on-failure. |
+| #22 | `9565e15` | GCP project/zone defaults (`portfolio-manager-485109`, `us-central1-a`). |
+| #23 | `f5514b8` | Clear stale GCE termination schedule before starting staging VM. |
+| #3 | `d17465a` | Docs only: retain GCE metadata GET guidance. Its metadata fix was already merged via #10; no duplicate fix remains. |
 
 ## Remaining work, in order
 
-1. **Finish PR #12.** Compare its latest head to current `main`. Review the
-   staging provisioner's exact behavior and tests: six expected settings
-   (`SINK_PROVIDER=gcp`, `SOURCE_PATHS`, `GCL_PROJECT_ID`, `GCL_LOG_NAME`,
-   `CHECKPOINT_PATH`, `STARTUP_POLICY=backfill`); root-owned mode `0600`; no
-   secret values; strict existing-file validation; safe no-replace publication;
-   no service start/enable; correct repeat behavior. Obtain a fresh Sol review
-   after every change, then merge only through the user's normal approval.
-2. **Resolve stale PR #3.** Preserve any unique useful documentation/evidence,
-   but do not retain a duplicate metadata fix or unverified production claim.
-3. **Run the Cloud Shell staging path.** Confirm the target map, staging unit and
-   `ExecStart`, SIGINT and timeout, install/lock directories, IAP/OS Login and
-   logging IAM, staging environment file, checkpoint/log sink, and an approved
-   evidence bucket. First run the non-mutating command:
+1. **Run the Cloud Shell staging path end-to-end.** First provision the
+   staging VM if prerequisites are missing (`deploy/provision.sh` on the VM
+   with an explicit `GCL_PROJECT_ID`), then confirm the target map, staging
+   unit and `ExecStart`, SIGINT and timeout, install/lock directories,
+   IAP/OS Login and logging IAM, staging environment file, checkpoint/log
+   sink, and the evidence bucket. First run the non-mutating command:
 
    ```bash
    make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1
    ```
 
    A live staging trial should use only the staging target and isolated
-   configuration. Require: the running `/proc/<MainPID>/exe` digest matches
-   the manifest; a fresh staging log arrives; checkpoint progress is visible;
-   `.prev` matches the pre-deploy digest; and a forced health failure exits
-   nonzero, records `rollback=restored`, restores the old digest, and resumes
-   forwarding. Investigate an unknown outcome before retrying. Save the Cloud
-   Shell evidence bundle and check off the corresponding unchecked validation
-   items in `openspec/changes/cloud-shell-deploy/tasks.md` with actual evidence.
-4. **Reconcile docs/OpenSpec.** `docs/deploy-runbook.md` still has stale or
-   contradictory wording: its compiler-VM description predates the Cloud Shell
-   target map; its integration-suite section says “not yet executed” while
-   task 3.2 records the aarch64 run; and some steps contain duplicated text.
-   Update the runbook and `design.md`/tasks so there is one clear current
-   staging model and suite status.
-5. **Production stays gated.** Before any production rollout, complete the
+   configuration (or `make deploy-cloud-shell-staging-main`). Require: the
+   running `/proc/<MainPID>/exe` digest matches the manifest; a fresh staging
+   log arrives; checkpoint progress is visible; `.prev` matches the pre-deploy
+   digest; and a forced health failure exits nonzero, records
+   `rollback=restored`, restores the old digest, and resumes forwarding.
+   Investigate an unknown outcome before retrying. Save the Cloud Shell
+   evidence bundle and check off the unchecked validation items in
+   `openspec/changes/cloud-shell-deploy/tasks.md` with actual evidence.
+2. **Production stays gated.** Before any production rollout, complete the
    Cloud Shell staging acceptance first; confirm amd64/target evidence and the
    exact production config; validate actual IAP failure behavior, application
    health beyond `systemctl is-active`, least-privilege lock/sudo access, and
    rollback across distinct binaries. Obtain explicit user production approval.
-6. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in the
+3. **Reconcile docs/OpenSpec.** `docs/deploy-runbook.md` still says the
+   integration suite is "not yet executed" (near the end of the file) while
+   `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 records the aarch64
+   run; its header still frames the runbook as compiler-VM-only. Update the
+   runbook and `design.md`/tasks so there is one clear current staging model
+   and suite status.
+4. **Close task 3.2.** Repeat the integration suite on an amd64 target, or
+   record an explicit operator decision to accept the aarch64 evidence.
+5. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in the
    compiler deployment change) is explicitly optional/deferred. Do not make
    the opt-in Debian integration suite a per-change test; run it selectively on
-   its dedicated Debian VM. Task 3.2 may be closed after amd64 evidence or an
-   explicit decision to accept the aarch64 result.
+   its dedicated Debian VM. The other OpenSpec changes
+   (`gcl-e2e-log-push-simulation`, `typed-error-classification`) still have
+   open tasks — check `openspec validate <change> --strict --no-interactive`
+   before touching them; they are not deploy-path blockers.
 
 ## Relevant file map
 
@@ -169,20 +222,21 @@ relying on a number.
   health/rollback transaction.
 - `deploy/make-build-manifest.sh` — target architecture/build provenance
   manifest.
-- `deploy/cloud-shell-deploy.sh` — current staging/production orchestrator.
+- `deploy/cloud-shell-deploy.sh` — current staging/production orchestrator
+  (includes staging VM lifecycle and auto-stop).
+- `deploy/setup-cloud-shell.sh` — idempotent Cloud Shell dependency bootstrap.
+- `deploy/provision.sh` — staging provisioner (on main since PR #12).
 - `deploy/tests/run_tests.sh` — stubbed deploy/install harness.
 - `deploy/tests/test_cloud_shell_deploy.sh` — wrapper unit/harness coverage.
 - `deploy/tests/integration.sh` — opt-in destructive real-Linux suite; never
   run against staging or production.
-- `deploy/provision.sh` — proposed staging provisioner, currently in PR #12
-  only; inspect the PR branch to read it.
 - `Makefile` — canonical manual commands; integration suite is a separate
   opt-in target.
 
 ### Specs and operations docs
 
 - `docs/deploy-runbook.md` — operator procedure, dry-run/live/acceptance and
-  failure playbook; currently needs reconciliation noted above.
+  failure playbook; still needs the reconciliation noted above.
 - `openspec/changes/compiler-vm-deploy/{proposal.md,design.md,tasks.md}` and
   `.../specs/deployment-workflow/spec.md` — deployment decision, requirements,
   and evidence/tasks.
