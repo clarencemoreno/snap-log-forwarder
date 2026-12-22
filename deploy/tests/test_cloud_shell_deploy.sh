@@ -35,8 +35,8 @@ check_failure "--sha must be a full 40-character" \
   "short SHA fails" \
   "$SCRIPT" --sha abc --environment staging --dry-run-only
 check_failure "production requires --confirm-production" \
-  "production confirmation gate fails closed" \
-  "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
+  "live production confirmation gate fails closed" \
+  env SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment production
 check_failure "SNAP_DEPLOY_EVIDENCE_BUCKET is required" \
   "live deployment requires durable evidence" \
   env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging
@@ -60,10 +60,48 @@ case "$*" in
   "logging read "*) echo "2026-12-22T00:00:00Z" ;;
   "compute ssh "*)
     case "$*" in
+      *snap-preflight-collector*)
+        if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
+          _collector='STATE=active
+EXEC_PATH=/usr/local/bin/snap-log-forwarder
+SIGNAL=2
+TIMEOUT=35sec
+ENV_FILES=/etc/default/snap-log-forwarder
+INSTALL_DIR_EXISTS=no
+LOCK_DIR_EXISTS=no
+ENV_FILE_LISTED=no
+SUDO_WRITABLE=no
+CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
+CHECKPOINT_META=100:200'
+        else
+          _collector='STATE=active
+EXEC_PATH=/opt/snap-staging/snap-log-forwarder
+SIGNAL=2
+TIMEOUT=35sec
+ENV_FILES=/etc/default/snap-log-forwarder-staging
+INSTALL_DIR_EXISTS=yes
+LOCK_DIR_EXISTS=yes
+ENV_FILE_LISTED=yes
+SUDO_WRITABLE=yes
+CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
+CHECKPOINT_META=100:200'
+        fi
+        # FAKE_PREFLIGHT_OVERRIDE=KEY=value replaces one collector line, so
+        # each check can be failed in isolation. Read from the captured
+        # output, never stdin (the live test pipes DEPLOY on stdin).
+        if [ -n "${FAKE_PREFLIGHT_OVERRIDE:-}" ]; then
+          _override_key="${FAKE_PREFLIGHT_OVERRIDE%%=*}"
+          while IFS= read -r _line; do
+            case "$_line" in "$_override_key="*) printf '%s\n' "$FAKE_PREFLIGHT_OVERRIDE" ;; *) printf '%s\n' "$_line" ;; esac
+          done <<< "$_collector"
+        else
+          printf '%s\n' "$_collector"
+        fi
+        ;;
       *systemd-run*) exit 0 ;;
       *"mktemp -d "*) echo /tmp/snap-deploy-staging/run.fake ;;
       *"bash "*"/install.sh"*) echo "INSTALL_RESULT rollback=none" ;;
-      *"MainPID"*) printf 'active|123|%s|100:200\n' "$(sha256sum /bin/true | awk '{print $1}')" ;;
+      *"MainPID"*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
       *"cat > "*|*"rm -rf "*) exit 0 ;;
       *) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
     esac
@@ -79,13 +117,18 @@ case "$1" in
   test) exit 0 ;;
   build)
     mkdir -p target/release
-    cp /bin/true target/release/snap-log-forwarder
+    cp "$(type -P true)" target/release/snap-log-forwarder
     ;;
   *) exit 1 ;;
 esac
 EOF
 printf '#!/usr/bin/env bash\necho rustc-test\n' >"$STUB/rustc"
 chmod +x "$STUB/gcloud" "$STUB/cargo" "$STUB/rustc"
+
+check_failure "remote preflight failed" \
+  "production dry-run is exempt from confirmation but still gated by preflight" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
 
 PATH="$STUB:$PATH" \
 TEST_ROOT="$TEST_ROOT" \
@@ -102,6 +145,54 @@ grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute scp ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok dry-run performs build validation and only read-only IAP preflight"
+
+: >"$TEST_ROOT/gcloud-calls"
+: >"$TEST_ROOT/cargo-calls"
+env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+  >"$TEST_ROOT/preflight-only.out" 2>&1 || { cat "$TEST_ROOT/preflight-only.out"; exit 1; }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only.out"
+grep -Fq "preflight: PASS exec_start" "$TEST_ROOT/preflight-only.out"
+grep -Fq "preflight: PASS install_dir" "$TEST_ROOT/preflight-only.out"
+! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
+[ ! -s "$TEST_ROOT/cargo-calls" ]
+PASS=$((PASS + 1))
+echo "ok preflight-only passes without build, transfer, or VM lifecycle"
+
+: >"$TEST_ROOT/gcloud-calls"
+check_failure "preflight-only: FAILED" \
+  "preflight-only reports each failing check and exits non-zero" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+grep -Fq "preflight: FAIL exec_start" "$TEST_ROOT/out"
+grep -Fq "preflight: FAIL install_dir" "$TEST_ROOT/out"
+grep -Fq "preflight: FAIL lock_dir" "$TEST_ROOT/out"
+! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
+PASS=$((PASS + 1))
+echo "ok preflight-only failure names every failing check"
+
+# Each check fails in isolation: exactly that check reports FAIL, the run
+# exits non-zero, and no build/transfer/VM lifecycle happens.
+for spec in \
+  "install_dir:INSTALL_DIR_EXISTS=no" \
+  "lock_dir:LOCK_DIR_EXISTS=no" \
+  "exec_start:EXEC_PATH=/usr/local/bin/snap-log-forwarder" \
+  "environment_file:ENV_FILE_LISTED=no" \
+  "kill_signal:SIGNAL=TERM" \
+  "stop_timeout:TIMEOUT=0" \
+  "sudo_writable:SUDO_WRITABLE=no"; do
+  check_name="${spec%%:*}"
+  : >"$TEST_ROOT/gcloud-calls"
+  : >"$TEST_ROOT/cargo-calls"
+  check_failure "preflight: FAIL $check_name" \
+    "preflight-only fails on $check_name alone" \
+    env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+    FAKE_PREFLIGHT_OVERRIDE="${spec#*:}" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+    "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+  ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
+  [ ! -s "$TEST_ROOT/cargo-calls" ]
+done
+echo "ok preflight-only fails on each check in isolation without side effects"
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "read-only dry run requires an already-running" \
   "stopped VM dry-run refuses without mutating" \
@@ -193,6 +284,15 @@ echo "ok stopped staging VM clears stale termination schedules"
 grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence' "$REPO_DIR/Makefile"
 PASS=$((PASS + 1))
 echo "ok evidence bucket default is configured"
+
+grep -Fq '/etc/tmpfiles.d/snap-deploy.conf' "$REPO_DIR/deploy/provision.sh"
+grep -Fq 'systemd-tmpfiles --create' "$REPO_DIR/deploy/provision.sh"
+PASS=$((PASS + 1))
+echo "ok provisioner recreates the install lock dir on every boot via tmpfiles"
+
+grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok Makefile forwards PREFLIGHT_ONLY to the wrapper"
 
 grep -Fq 'GCP_PROJECT ?= portfolio-manager-485109' "$REPO_DIR/Makefile"
 grep -Fq 'GCP_ZONE ?= us-central1-a' "$REPO_DIR/Makefile"

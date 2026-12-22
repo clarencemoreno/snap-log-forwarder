@@ -23,31 +23,31 @@ staging acceptance gates production migration.
 
 ## 1. Preflight diagnostics (code, local tests only)
 
-- [ ] 1.1 Refactor the remote preflight in `deploy/cloud-shell-deploy.sh`
+- [x] 1.1 Refactor the remote preflight in `deploy/cloud-shell-deploy.sh`
       into a non-aborting collector: each check records its actual value
       and pass/fail; the live gate uses the same collector and fails if any
       check fails (strictness preserved). The collector also reports
       `ActiveState` and the pre-deploy `CHECKPOINT_PATH` size/mtime.
-- [ ] 1.2 Add a `--preflight-only` mode: prints one pass/fail line per
+- [x] 1.2 Add a `--preflight-only` mode: prints one pass/fail line per
       check with the actual value, exits non-zero on any failure, and
       bypasses `start_staging_vm_if_needed` and `schedule_staging_auto_stop`
       entirely — no VM start, no timer, no build, no transfer, no config
       change.
-- [ ] 1.3 Move evidence-directory initialization and the `finish` trap
+- [x] 1.3 Move evidence-directory initialization and the `finish` trap
       before the host/SHA/auth checks so early failures are captured in
       evidence; include the per-check diagnostic output in the evidence
       bundle for both success and failure outcomes.
-- [ ] 1.4 Exempt `DRY_RUN_ONLY=1` and `--preflight-only` from the
+- [x] 1.4 Exempt `DRY_RUN_ONLY=1` and `--preflight-only` from the
       production `--confirm-production` gate (live production still
       requires it plus the interactive `DEPLOY` prompt). Update
       `deploy/tests/test_cloud_shell_deploy.sh:37-39` accordingly.
-- [ ] 1.5 Add focused tests covering: `--preflight-only` success and each
+- [x] 1.5 Add focused tests covering: `--preflight-only` success and each
       failing check (stubbed per check), proof that preflight-only never
       invokes `deploy.sh`, `gcloud compute scp`, VM start, or auto-stop
       scheduling, the dry-run confirmation exemption, and competing-owner
       refusal for the reservation guard (acquire failure, ownership lost
       mid-run, release only after confirmed stop).
-- [ ] 1.6 Run locally: `make test-cloud-shell-deploy`, `make deploy-lint`,
+- [x] 1.6 Run locally: `make test-cloud-shell-deploy`, `make deploy-lint`,
       `make test-deploy`. All must pass before any VM work.
 
 ## 2. Staging provisioning (inside an owned reservation session)

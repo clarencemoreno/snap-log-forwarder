@@ -18,6 +18,7 @@ BINARY_NAME=${BINARY_NAME:-snap-log-forwarder}
 ENV_FILE=${ENV_FILE:-/etc/default/${SERVICE_NAME}}
 UNIT=${UNIT:-/etc/systemd/system/${SERVICE_NAME}.service}
 LOCK_DIR=${LOCK_DIR:-/run/lock/snap-deploy}
+TMPFILES_CONF=${TMPFILES_CONF:-/etc/tmpfiles.d/snap-deploy.conf}
 SUDO=${SUDO:-sudo -n}
 # Explicit GCP project id for the staging sink contract. Required: there is
 # no silent default, because provisioning the wrong project is unrecoverable
@@ -27,7 +28,7 @@ GCL_PROJECT_ID=${GCL_PROJECT_ID:-}
 say() { printf 'provision: %s\n' "$*"; }
 fail() { printf 'provision: %s\n' "$*" >&2; exit 1; }
 
-for t in curl systemctl install stat id tee; do
+for t in curl systemctl install stat id tee systemd-tmpfiles; do
   command -v "$t" >/dev/null 2>&1 || fail "required tool missing: $t"
 done
 $SUDO true 2>/dev/null || fail "passwordless sudo required ('sudo -n' failed); configure sudoers first"
@@ -161,8 +162,17 @@ else
   say "toolchain ready: $(cargo --version)"
 fi
 
-# 2. Fixed lock dir — root-owned, exactly as install.sh requires.
+# 2. Fixed lock dir — root-owned, exactly as install.sh requires. /run is
+#    volatile, so also provision a tmpfiles rule that recreates the lock
+#    dir on every boot, and apply it for the current boot.
 $SUDO install -d -o root -g root -m 0755 "$LOCK_DIR"
+if [ -L "$TMPFILES_CONF" ]; then
+  fail "tmpfiles conf $TMPFILES_CONF is a symlink — refusing; never following symlinks"
+fi
+printf 'd %s 0755 root root -\n' "$LOCK_DIR" | $SUDO tee "$TMPFILES_CONF" >/dev/null
+$SUDO systemd-tmpfiles --create "$TMPFILES_CONF" \
+  || fail "systemd-tmpfiles --create $TMPFILES_CONF failed"
+[ -d "$LOCK_DIR" ] || fail "$LOCK_DIR missing after tmpfiles creation"
 
 # 3. Staging install dir (root-owned; installer writes via sudo) and state
 #    dirs owned by the deploy user (watched input + checkpoint).

@@ -512,7 +512,7 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
 [ "$(grep -c 'gcloud scp .* tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
   && check "used gcloud scp with iap tunnel" yes yes || check "used gcloud scp with iap tunnel" yes no
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
-SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+GCP_PROJECT= SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 check "gcp_iap without GCP_PROJECT exits 2" 2 $?
 
 echo "== T15: unit ExecStart mismatch aborts before touching the service =="
@@ -997,15 +997,21 @@ echo "systemctl $*" >> "${FAKE_ROOT:?}/svc_calls"
 exit 0
 EOF
   chmod +x "$STUB/systemctl"
+  cat > "$STUB/systemd-tmpfiles" <<'EOF'
+#!/bin/sh
+echo "systemd-tmpfiles $*" >> "${FAKE_ROOT:?}/tmpfiles_calls"
+exit 0
+EOF
+  chmod +x "$STUB/systemd-tmpfiles"
   PROOT="$FAKE_ROOT/prov"
-  mkdir -p "$PROOT/etc/default" "$FAKE_ROOT/etc/systemd"
+  mkdir -p "$PROOT/etc/default" "$PROOT/etc/tmpfiles.d" "$FAKE_ROOT/etc/systemd"
 }
 
 run_provision() { # [KEY=VAL ...] — passed to env
   env PATH="$STUB:$PATH" \
     INSTALL_DIR="$PROOT/opt" STATE_DIR="$PROOT/var" \
     ENV_FILE="$PROOT/etc/default/env" UNIT="$FAKE_ROOT/etc/systemd/unit.service" \
-    LOCK_DIR="$PROOT/lock" SUDO="$STUB/sudo" PROV_RACE="${PROV_RACE:-}" \
+    LOCK_DIR="$PROOT/lock" TMPFILES_CONF="$PROOT/etc/tmpfiles.d/snap-deploy.conf" SUDO="$STUB/sudo" PROV_RACE="${PROV_RACE:-}" \
     "$@" bash "$DEPLOY_DIR/provision.sh"
 }
 
@@ -1030,6 +1036,8 @@ check "T38 root-owned 0600 via privileged mktemp+tee" yes "$(grep -q '^sudo mkte
 check "T38 published via ln -T only (no plain-ln fallback)" yes "$(grep -q '^sudo ln -T' "$FAKE_ROOT/prov_sudo_calls" && ! grep -qE '^sudo ln (--|-f|-s)' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 validation via privileged snapshot cat" yes "$(grep -qE '^sudo (cat|grep)' "$FAKE_ROOT/prov_sudo_calls" || grep -q 'sudo cat' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 zero service start/enable" 0 "$(svc_violations)"
+check "T38 tmpfiles conf recreates lock dir on boot" "d $PROOT/lock 0755 root root -" "$(cat "$PROOT/etc/tmpfiles.d/snap-deploy.conf")"
+check "T38 tmpfiles rule applied via sudo" yes "$(grep -q '^sudo systemd-tmpfiles --create' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' -o -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
 
 # T39 — missing/invalid project id: failure with ZERO mutation
