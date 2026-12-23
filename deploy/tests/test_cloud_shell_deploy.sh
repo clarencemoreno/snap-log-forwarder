@@ -195,6 +195,27 @@ grep -Fq "preflight: PASS install_dir" "$TEST_ROOT/preflight-only.out"
 PASS=$((PASS + 1))
 echo "ok preflight-only passes without build, transfer, or VM lifecycle"
 
+# Host gates: live deploys require Linux/x86_64 (amd64 artifact), but
+# --preflight-only and --dry-run-only build nothing, so they may run on
+# an arm64 host. Stub uname to Linux/aarch64 and prove both directions.
+ARM64_STUB="$TEST_ROOT/arm64-bin"
+mkdir -p "$ARM64_STUB"
+cat >"$ARM64_STUB/uname" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac
+EOF
+chmod +x "$ARM64_STUB/uname"
+check_failure "Cloud Shell deployment requires x86_64" \
+  "live deploy still requires x86_64 on an arm64 host" \
+  env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging
+env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+  >"$TEST_ROOT/preflight-arm64.out" 2>&1 || { cat "$TEST_ROOT/preflight-arm64.out"; exit 1; }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-arm64.out"
+PASS=$((PASS + 1))
+echo "ok preflight-only runs on an arm64 host"
+
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "preflight-only: FAILED" \
   "preflight-only reports each failing check and exits non-zero" \
