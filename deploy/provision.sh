@@ -166,10 +166,43 @@ fi
 #    volatile, so also provision a tmpfiles rule that recreates the lock
 #    dir on every boot, and apply it for the current boot.
 $SUDO install -d -o root -g root -m 0755 "$LOCK_DIR"
+# Recreate the lock dir on boot via tmpfiles.d. Never clobber an
+# existing conf: adopt it only if it is a regular, non-symlink file
+# whose single line is exactly the expected rule; otherwise refuse
+# and leave it untouched. New files are published with privileged
+# mktemp + ln -T (no plain-ln fallback, which could follow a symlink).
+TMPFILES_RULE="d $LOCK_DIR 0755 root root -"
 if [ -L "$TMPFILES_CONF" ]; then
   fail "tmpfiles conf $TMPFILES_CONF is a symlink — refusing; never following symlinks"
 fi
-printf 'd %s 0755 root root -\n' "$LOCK_DIR" | $SUDO tee "$TMPFILES_CONF" >/dev/null
+if [ -e "$TMPFILES_CONF" ]; then
+  if [ ! -f "$TMPFILES_CONF" ]; then
+    fail "tmpfiles conf $TMPFILES_CONF exists but is not a regular file — refusing; inspect before retrying"
+  fi
+  if ! TMPFILES_EXISTING="$($SUDO cat -- "$TMPFILES_CONF" 2>/dev/null)"; then
+    fail "cannot read tmpfiles conf $TMPFILES_CONF with privileged cat — file untouched (fix ownership/mode, then re-run)"
+  fi
+  if [ "$TMPFILES_EXISTING" != "$TMPFILES_RULE" ]; then
+    fail "tmpfiles conf $TMPFILES_CONF exists with different content — refusing to clobber; inspect before retrying"
+  fi
+  say "tmpfiles conf $TMPFILES_CONF already present with the expected rule (left untouched)"
+else
+  TMPFILES_TMP="$($SUDO mktemp "$(dirname -- "$TMPFILES_CONF")/.snap-tmpfiles.XXXXXX")" \
+    || fail "privileged mktemp in $(dirname -- "$TMPFILES_CONF") failed"
+  printf '%s\n' "$TMPFILES_RULE" | $SUDO tee "$TMPFILES_TMP" >/dev/null
+  if $SUDO ln -T -- "$TMPFILES_TMP" "$TMPFILES_CONF" 2>/dev/null; then
+    $SUDO rm -f -- "$TMPFILES_TMP" 2>/dev/null || true
+  else
+    $SUDO rm -f -- "$TMPFILES_TMP" 2>/dev/null || true
+    # Publication lost a race: adopt only an exact, regular, non-symlink winner.
+    if [ ! -L "$TMPFILES_CONF" ] && [ -f "$TMPFILES_CONF" ] \
+       && [ "$($SUDO cat -- "$TMPFILES_CONF" 2>/dev/null || true)" = "$TMPFILES_RULE" ]; then
+      say "concurrent creator published the expected tmpfiles rule — adopted; not clobbering"
+    else
+      fail "concurrent publish raced and $TMPFILES_CONF is not the expected rule — refusing; inspect before retrying"
+    fi
+  fi
+fi
 $SUDO systemd-tmpfiles --create "$TMPFILES_CONF" \
   || fail "systemd-tmpfiles --create $TMPFILES_CONF failed"
 [ -d "$LOCK_DIR" ] || fail "$LOCK_DIR missing after tmpfiles creation"

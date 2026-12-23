@@ -16,6 +16,9 @@ check() { # check <name> <expected> <actual>
 setup() { # fresh fake root + stub bin dir + git repo with origin
   FAKE_ROOT="$(mktemp -d)"; export FAKE_ROOT
   STUB="$FAKE_ROOT/stub"; mkdir -p "$STUB"
+  # Dummy pre-authorized SSH key for the gcp_iap transport (deploy.sh
+  # refuses to let gcloud publish a key).
+  printf 'dummy-test-key\n' > "$FAKE_ROOT/id_ed25519"
 
   cat > "$STUB/cargo" <<'EOF'
 #!/bin/sh
@@ -27,15 +30,26 @@ esac
 EOF
   cat > "$STUB/ssh" <<'EOF'
 #!/bin/sh
-shift
-exec bash -c "$*"
+# Skip option values (-i/-o/-p/-P) and the host; the last arg is the command.
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i|-o|-p|-P) shift 2 ;;
+    -*) shift ;;
+    *) cmd="$1"; shift ;;
+  esac
+done
+exec bash -c "$cmd"
 EOF
   cat > "$STUB/scp" <<'EOF'
 #!/bin/sh
 SRC=""; DST=""
-for a in "$@"; do
-  case "$a" in -*) continue ;; esac
-  if [ -z "$SRC" ]; then SRC="$a"; else DST="$a"; fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i|-o|-P) shift 2 ;;
+    -*) shift ;;
+    *) if [ -z "$SRC" ]; then SRC="$1"; else DST="$1"; fi; shift ;;
+  esac
 done
 case "$DST" in *:*) REMOTE="${DST#*:}" ;; *) REMOTE="$DST" ;; esac
 # TOCTOU proof: STUB_TAMPER_ORIGINAL=1 overwrites the ORIGINAL prebuilt
@@ -141,11 +155,25 @@ fi
 exec python3 "$(dirname "$0")/_flock.py" "$@"
 EOF
 
-  # gcloud stub: only `compute ssh` (with --command) and `compute scp`.
+  # gcloud stub: `config get-value account`, `compute start-iap-tunnel`
+  # (background listener), plus legacy `compute ssh`/`compute scp`.
   cat > "$STUB/gcloud" <<'EOF'
 #!/bin/bash
+if [ "$1" = config ]; then
+  if [ "$2" = get-value ] && [ "$3" = account ]; then echo "fake-user@example.com"; exit 0; fi
+  exit 1
+fi
 [ "$1" = compute ] || exit 1
 sub="$2"; shift 2
+if [ "$sub" = start-iap-tunnel ]; then
+  _port=""
+  for _arg in "$@"; do
+    case "$_arg" in --local-host-port=127.0.0.1:*) _port="${_arg##*:}" ;; esac
+  done
+  echo "gcloud start-iap-tunnel instance=${1} tunnel=1" >> "$FAKE_ROOT/gcloud_calls"
+  python3 -c 'import socket, sys, time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); time.sleep(60)' "$_port" >/dev/null 2>&1 &
+  exit 0
+fi
 positional=()
 command_str=""
 tunnel=0
@@ -252,6 +280,7 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
+  SNAP_SSH_KEY_FILE="$FAKE_ROOT/id_ed25519" \
   REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" \
   STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_SILENT_INSTALL="${STUB_SILENT_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
   REPO_DIR="$FAKE_ROOT/work" \
@@ -497,7 +526,7 @@ check "live binary restored to OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-for
 check "operator's stop respected (service stays stopped)" stopped "$(cat "$FAKE_ROOT/svc_state")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=restored"*) check "audit records rollback=restored" yes yes ;; *) check "audit records rollback=restored" yes no ;; esac
 
-echo "== T14: gcp_iap transport deploys through the gcloud IAP tunnel =="
+echo "== T14: gcp_iap transport deploys through an IAP tunnel + plain ssh/scp =="
 setup
 mkdir -p "$FAKE_ROOT/opt/snap"
 printf 'OLD' > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
@@ -507,12 +536,12 @@ SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
 RC=$?
 check "exit code" 0 $RC
 check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
-[ "$(grep -c 'gcloud ssh instance=fake tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
-  && check "used gcloud ssh with iap tunnel" yes yes || check "used gcloud ssh with iap tunnel" yes no
-[ "$(grep -c 'gcloud scp .* tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
-  && check "used gcloud scp with iap tunnel" yes yes || check "used gcloud scp with iap tunnel" yes no
+[ "$(grep -c 'gcloud start-iap-tunnel instance=fake tunnel=1' "$FAKE_ROOT/gcloud_calls" 2>/dev/null || true)" -ge 2 ] \
+  && check "opened IAP tunnels (no gcloud ssh/scp)" yes yes || check "opened IAP tunnels (no gcloud ssh/scp)" yes no
+! grep -Eq 'gcloud (ssh|scp) ' "$FAKE_ROOT/gcloud_calls" 2>/dev/null \
+  && check "never used gcloud ssh/scp (key-publishing)" yes yes || check "never used gcloud ssh/scp (key-publishing)" yes no
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
-GCP_PROJECT= SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
+GCP_PROJECT='' SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 check "gcp_iap without GCP_PROJECT exits 2" 2 $?
 
 echo "== T15: unit ExecStart mismatch aborts before touching the service =="
@@ -978,11 +1007,16 @@ case "$cmd" in
     fi
     src="${args[0]}"; dest="${args[1]}"
     # PROV_RACE simulates a concurrent creator materializing at the
-    # destination while publication is in flight.
-    case "${PROV_RACE:-}" in
-      mkdir) mkdir -p "$dest" ;;
-      symlink) ln -s /etc/hosts "$dest" 2>/dev/null || true ;;
-      badwinner) printf 'SINK_PROVIDER=other\nGCL_PROJECT_ID=proj-evil-SECRET\n' > "$dest" ;;
+    # destination while publication is in flight. Scoped to the env
+    # file only: the tmpfiles conf publish must not trip the race.
+    case "$dest" in
+      */etc/default/env)
+        case "${PROV_RACE:-}" in
+          mkdir) mkdir -p "$dest" ;;
+          symlink) ln -s /etc/hosts "$dest" 2>/dev/null || true ;;
+          badwinner) printf 'SINK_PROVIDER=other\nGCL_PROJECT_ID=proj-evil-SECRET\n' > "$dest" ;;
+        esac
+        ;;
     esac
     if [ -e "$dest" ] || [ -L "$dest" ]; then exit 1; fi
     ln -- "$src" "$dest"
@@ -1040,6 +1074,25 @@ check "T38 tmpfiles conf recreates lock dir on boot" "d $PROOT/lock 0755 root ro
 check "T38 tmpfiles rule applied via sudo" yes "$(grep -q '^sudo systemd-tmpfiles --create' "$FAKE_ROOT/prov_sudo_calls" && echo yes || echo no)"
 check "T38 no temp file left behind" 0 "$(find "$PROOT/etc/default" -name '.snap-env.*' -o -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')"
 
+# T38b — tmpfiles conf is never clobbered: identical rule is adopted,
+# conflicting content and symlinks fail closed with the file untouched.
+prov_setup
+printf 'd %s 0755 root root -\n' "$PROOT/lock" >"$PROOT/etc/tmpfiles.d/snap-deploy.conf"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T38b identical tmpfiles conf exit 0" 0 $RC
+check "T38b identical tmpfiles conf content" "d $PROOT/lock 0755 root root -" "$(cat "$PROOT/etc/tmpfiles.d/snap-deploy.conf")"
+case "$OUT" in *"already present with the expected rule"*) check "T38b reports adoption" yes yes ;; *) check "T38b reports adoption" yes no ;; esac
+prov_setup
+printf 'd /somewhere/else 0755 root root -\n' >"$PROOT/etc/tmpfiles.d/snap-deploy.conf"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T38b conflicting tmpfiles conf exits nonzero" 1 $RC
+check "T38b conflicting tmpfiles conf preserved" "d /somewhere/else 0755 root root -" "$(cat "$PROOT/etc/tmpfiles.d/snap-deploy.conf")"
+prov_setup
+ln -s /etc/passwd "$PROOT/etc/tmpfiles.d/snap-deploy.conf"
+OUT="$(run_provision GCL_PROJECT_ID=proj-test-001 2>&1)"; RC=$?
+check "T38b symlinked tmpfiles conf exits nonzero" 1 $RC
+check "T38b symlinked tmpfiles conf untouched" "/etc/passwd" "$(readlink "$PROOT/etc/tmpfiles.d/snap-deploy.conf")"
+
 # T39 — missing/invalid project id: failure with ZERO mutation
 prov_setup
 OUT="$(run_provision 2>&1)"; RC=$?
@@ -1062,7 +1115,7 @@ D2="$(shasum -a 256 "$PROOT/etc/default/env" | awk '{print $1}')"
 check "T40 repeat exit 0" 0 $RC
 case "$OUT" in *"already present"*) check "T40 reports existing file" yes yes ;; *) check "T40 reports existing file" yes no ;; esac
 check "T40 file digest unchanged" "$D1" "$D2"
-check "T40 published exactly once (mktemp)" 1 "$(grep -c '^sudo mktemp' "$FAKE_ROOT/prov_sudo_calls")"
+check "T40 published exactly once (mktemp)" 1 "$(grep -c '^sudo mktemp .*\.snap-env\.' "$FAKE_ROOT/prov_sudo_calls")"
 check "T40 repeat never re-creates" 0 "$(grep -c 'created env file' <<< "$OUT")"
 check "T40 zero service start/enable on repeat" 0 "$(svc_violations)"
 

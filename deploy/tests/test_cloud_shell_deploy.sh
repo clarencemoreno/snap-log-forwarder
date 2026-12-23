@@ -55,14 +55,29 @@ case "$*" in
   "compute instances set-scheduling "*) exit 0 ;;
   "compute instances start "*) [ "${FAKE_START_FAIL:-0}" = 0 ] ;;
   "compute instances stop "*) exit 0 ;;
-  "compute scp "*) exit 0 ;;
   "storage cp "*) exit 0 ;;
   "logging read "*) echo "2026-12-22T00:00:00Z" ;;
-  "compute ssh "*)
-    case "$*" in
-      *snap-preflight-collector*)
-        if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
-          _collector='STATE=active
+  "config get-value account") echo operator@example.com ;;
+  "compute start-iap-tunnel "*)
+    # Simulate a listening tunnel on the requested local port so the
+    # wrapper's readiness probe succeeds; the ssh stub answers.
+    _port=""
+    for _arg in "$@"; do
+      case "$_arg" in --local-host-port=127.0.0.1:*) _port="${_arg##*:}" ;; esac
+    done
+    python3 -c 'import socket, sys, time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); time.sleep(60)' "$_port" >/dev/null 2>&1 &
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$STUB/ssh" <<'EOF'
+#!/usr/bin/env bash
+set -e
+printf '%s\n' "$*" >> "$TEST_ROOT/ssh-calls"
+case "$*" in
+  *snap-preflight-collector*)
+    if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
+      _collector='STATE=active
 EXEC_PATH=/usr/local/bin/snap-log-forwarder
 SIGNAL=2
 TIMEOUT=35sec
@@ -73,8 +88,8 @@ ENV_FILE_LISTED=no
 SUDO_WRITABLE=no
 CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
 CHECKPOINT_META=100:200'
-        else
-          _collector='STATE=active
+    else
+      _collector='STATE=active
 EXEC_PATH=/opt/snap-staging/snap-log-forwarder
 SIGNAL=2
 TIMEOUT=35sec
@@ -85,29 +100,43 @@ ENV_FILE_LISTED=yes
 SUDO_WRITABLE=yes
 CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
 CHECKPOINT_META=100:200'
-        fi
-        # FAKE_PREFLIGHT_OVERRIDE=KEY=value replaces one collector line, so
-        # each check can be failed in isolation. Read from the captured
-        # output, never stdin (the live test pipes DEPLOY on stdin).
-        if [ -n "${FAKE_PREFLIGHT_OVERRIDE:-}" ]; then
-          _override_key="${FAKE_PREFLIGHT_OVERRIDE%%=*}"
-          while IFS= read -r _line; do
-            case "$_line" in "$_override_key="*) printf '%s\n' "$FAKE_PREFLIGHT_OVERRIDE" ;; *) printf '%s\n' "$_line" ;; esac
-          done <<< "$_collector"
-        else
-          printf '%s\n' "$_collector"
-        fi
-        ;;
-      *systemd-run*) exit 0 ;;
-      *"mktemp -d "*) echo /tmp/snap-deploy-staging/run.fake ;;
-      *"bash "*"/install.sh"*) echo "INSTALL_RESULT rollback=none" ;;
-      *"MainPID"*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
-      *"cat > "*|*"rm -rf "*) exit 0 ;;
-      *) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
-    esac
+    fi
+    # FAKE_PREFLIGHT_OVERRIDE=KEY=value replaces one collector line, so
+    # each check can be failed in isolation. Read from the captured
+    # output, never stdin (the live test pipes DEPLOY on stdin).
+    if [ -n "${FAKE_PREFLIGHT_OVERRIDE:-}" ]; then
+      _override_key="${FAKE_PREFLIGHT_OVERRIDE%%=*}"
+      while IFS= read -r _line; do
+        case "$_line" in "$_override_key="*) printf '%s\n' "$FAKE_PREFLIGHT_OVERRIDE" ;; *) printf '%s\n' "$_line" ;; esac
+      done <<< "$_collector"
+    else
+      printf '%s\n' "$_collector"
+    fi
     ;;
-  *) exit 1 ;;
+  *systemd-run*) exit 0 ;;
+  *"mktemp -d "*) echo /tmp/snap-deploy-staging/run.fake ;;
+  *"bash "*"/install.sh"*) echo "INSTALL_RESULT rollback=none" ;;
+  *"MainPID"*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
+  *"cat > "*|*"rm -rf "*) exit 0 ;;
+  *) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
 esac
+EOF
+cat >"$STUB/scp" <<'EOF'
+#!/usr/bin/env bash
+set -e
+printf '%s\n' "$*" >> "$TEST_ROOT/scp-calls"
+# Skip option values (-i/-o/-P); first positional is SRC, second is DST.
+SRC=""; DST=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i|-o|-P) shift 2 ;;
+    -*) shift ;;
+    *) if [ -z "$SRC" ]; then SRC="$1"; else DST="$1"; fi; shift ;;
+  esac
+done
+case "$DST" in *:*) REMOTE="${DST#*:}" ;; *) REMOTE="$DST" ;; esac
+mkdir -p "$(dirname "$REMOTE")"
+cp "$SRC" "$REMOTE"
 EOF
 cat >"$STUB/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -123,7 +152,10 @@ case "$1" in
 esac
 EOF
 printf '#!/usr/bin/env bash\necho rustc-test\n' >"$STUB/rustc"
-chmod +x "$STUB/gcloud" "$STUB/cargo" "$STUB/rustc"
+chmod +x "$STUB/gcloud" "$STUB/ssh" "$STUB/scp" "$STUB/cargo" "$STUB/rustc"
+# remote_run requires a pre-authorized key file; a dummy suffices for stubs.
+printf 'dummy-test-key\n' >"$TEST_ROOT/id_ed25519"
+export SNAP_SSH_KEY_FILE="$TEST_ROOT/id_ed25519"
 
 check_failure "remote preflight failed" \
   "production dry-run is exempt from confirmation but still gated by preflight" \
@@ -140,7 +172,9 @@ make -C "$REPO_DIR" -s deploy-cloud-shell \
 grep -Fq "dry-run-only completed; runtime VM was not changed" \
   "$TEST_ROOT/dry-run.out"
 grep -Fq "dry-run: would transfer" "$TEST_ROOT/dry-run.out"
-grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
+grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls"
+grep -Eq '^-i ' "$TEST_ROOT/ssh-calls"
+! grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute scp ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
@@ -171,6 +205,29 @@ grep -Fq "preflight: FAIL lock_dir" "$TEST_ROOT/out"
 PASS=$((PASS + 1))
 echo "ok preflight-only failure names every failing check"
 
+# --preflight-only is read-only even when an evidence bucket is set:
+# evidence stays local and no key-publishing `gcloud compute ssh` runs.
+: >"$TEST_ROOT/gcloud-calls"
+env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+  >"$TEST_ROOT/preflight-only-bucket.out" 2>&1 || { cat "$TEST_ROOT/preflight-only-bucket.out"; exit 1; }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only-bucket.out"
+! grep -Eq '^storage cp ' "$TEST_ROOT/gcloud-calls"
+! grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
+grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls"
+grep -Fq "IdentitiesOnly=yes" "$TEST_ROOT/ssh-calls"
+PASS=$((PASS + 1))
+echo "ok preflight-only with evidence bucket uploads nothing and publishes no key"
+
+: >"$TEST_ROOT/gcloud-calls"
+check_failure "preflight-only: FAILED" \
+  "preflight-only failure with evidence bucket uploads nothing" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+! grep -Eq '^storage cp ' "$TEST_ROOT/gcloud-calls"
+PASS=$((PASS + 1))
+echo "ok preflight-only failure with evidence bucket uploads nothing"
+
 # Each check fails in isolation: exactly that check reports FAIL, the run
 # exits non-zero, and no build/transfer/VM lifecycle happens.
 for spec in \
@@ -193,6 +250,25 @@ for spec in \
   [ ! -s "$TEST_ROOT/cargo-calls" ]
 done
 echo "ok preflight-only fails on each check in isolation without side effects"
+
+# stop_timeout accepts only positive, finite durations.
+for bad_timeout in unavailable infinity 0 0s 0.0s abc 35secx -5s; do
+  : >"$TEST_ROOT/gcloud-calls"
+  check_failure "preflight: FAIL stop_timeout" \
+    "stop_timeout rejects '$bad_timeout'" \
+    env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+    FAKE_PREFLIGHT_OVERRIDE="TIMEOUT=$bad_timeout" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+    "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+done
+for good_timeout in 35sec 35s 35 1min 0.5s 2h; do
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+    FAKE_PREFLIGHT_OVERRIDE="TIMEOUT=$good_timeout" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+    "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+    >"$TEST_ROOT/preflight-timeout.out" 2>&1 || { cat "$TEST_ROOT/preflight-timeout.out"; exit 1; }
+  grep -Fq "preflight: PASS stop_timeout (actual=$good_timeout)" "$TEST_ROOT/preflight-timeout.out"
+done
+PASS=$((PASS + 1))
+echo "ok stop_timeout accepts only positive finite durations"
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "read-only dry run requires an already-running" \
   "stopped VM dry-run refuses without mutating" \
@@ -214,9 +290,27 @@ with open(os.path.join(os.environ["TEST_ROOT"], "guard-calls"), "a") as f:
 with open(os.path.join(os.environ["TEST_ROOT"], "events"), "a") as f:
     f.write("guard " + " ".join(sys.argv[1:]) + "\n")
 if sys.argv[1] == "acquire":
-    if os.environ.get("FAKE_LOCK_CONFLICT") == "1":
+    if os.environ.get("FAKE_LOCK_CONFLICT") == "1" or os.environ.get("FAKE_GUARD_ACQUIRE") == "1":
         sys.exit(1)
     print("a" * 32, "12345")
+elif sys.argv[1] == "verify":
+    count_path = os.path.join(os.environ["TEST_ROOT"], "guard-verify-count")
+    try:
+        with open(count_path) as f:
+            n = int(f.read().strip() or "0")
+    except (OSError, ValueError):
+        n = 0
+    n += 1
+    with open(count_path, "w") as f:
+        f.write(str(n))
+    fail_after = os.environ.get("FAKE_GUARD_VERIFY_FAIL_AFTER")
+    if fail_after is not None and n > int(fail_after):
+        sys.exit(1)
+elif sys.argv[1] == "release":
+    if os.environ.get("FAKE_GUARD_RELEASE") == "1":
+        sys.exit(1)
+else:
+    sys.exit(1)
 PYGUARD
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "compiler VM reservation unavailable" \
@@ -261,6 +355,49 @@ assert idx("gcloud compute instances start") < idx("gcloud compute instances sto
 PYORDER
 PASS=$((PASS + 1))
 echo "ok successful mocked staging acquires before scheduling and stops before release"
+
+# Reservation guard failure modes (task 1.5): acquire failure mutates
+# nothing; ownership lost mid-run stops before deploy.sh and retains
+# the reservation; a failed release after a confirmed stop fails the
+# run instead of reporting success.
+: >"$TEST_ROOT/gcloud-calls"
+: >"$TEST_ROOT/guard-calls"
+check_failure "compiler VM reservation unavailable" \
+  "acquire failure mutates nothing and releases nothing" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_GUARD_ACQUIRE=1 \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
+! grep -q '^release ' "$TEST_ROOT/guard-calls"
+
+: >"$TEST_ROOT/gcloud-calls"
+: >"$TEST_ROOT/guard-calls"
+: >"$TEST_ROOT/ssh-calls"
+rm -f "$TEST_ROOT/guard-verify-count"
+check_failure "compiler VM reservation ownership lost" \
+  "ownership lost mid-run stops before deploy.sh and retains reservation" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
+  FAKE_GUARD_VERIFY_FAIL_AFTER=1 "$SCRIPT" --sha "$FULL_SHA" --environment staging
+! grep -q 'install.sh' "$TEST_ROOT/ssh-calls"
+! grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
+! grep -q '^release ' "$TEST_ROOT/guard-calls"
+
+: >"$TEST_ROOT/events"
+printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
+  FAKE_VM_STATUS=TERMINATED FAKE_GUARD_RELEASE=1 "$SCRIPT" --sha "$FULL_SHA" --environment staging \
+  >"$TEST_ROOT/release-fail.out" 2>&1 && { cat "$TEST_ROOT/release-fail.out"; exit 1; }
+grep -Fq "reservation release unconfirmed" "$TEST_ROOT/release-fail.out"
+python3 - "$TEST_ROOT/events" <<'PYORDER'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+idx = lambda prefix: next(i for i, line in enumerate(lines) if line.startswith(prefix))
+assert idx("gcloud compute instances stop") < idx("guard release")
+PYORDER
+PASS=$((PASS + 1))
+echo "ok reservation guard: acquire failure, mid-run ownership loss, release failure"
 
 
 

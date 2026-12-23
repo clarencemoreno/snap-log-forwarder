@@ -166,7 +166,7 @@ upload_evidence() {
     > "$EVIDENCE_DIR/target.txt"
   cp "$REPO_DIR/deploy.log" "$EVIDENCE_DIR/repo-deploy.log" 2>/dev/null || true
   [ -n "${MANIFEST:-}" ] && cp "$MANIFEST" "$EVIDENCE_DIR/manifest.env" 2>/dev/null || true
-  if [ "$DRY_RUN_ONLY" = 0 ] && [ -n "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
+  if [ "$DRY_RUN_ONLY" = 0 ] && [ "$PREFLIGHT_ONLY" = 0 ] && [ -n "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
     local destination
     destination="gs://$SNAP_DEPLOY_EVIDENCE_BUCKET/snap-log-forwarder/${FULL_SHA:-unknown}/$(date -u +%Y%m%dT%H%M%SZ)"
     gcloud storage cp --recursive "$EVIDENCE_DIR" "$destination" \
@@ -251,12 +251,45 @@ gcloud config get-value project >/dev/null 2>&1 \
 
 
 remote_run() {
-  gcloud compute ssh "$TARGET_INSTANCE" \
-    --project="$GCP_PROJECT" \
-    --zone="$GCP_ZONE" \
-    --tunnel-through-iap \
-    --quiet \
-    --command "$1"
+  # Read-only transport: an IAP tunnel plus plain ssh with a single,
+  # pre-authorized key. Never `gcloud compute ssh` — it publishes the
+  # caller's public key into project metadata when one is not already
+  # present, which would mutate the project during --preflight-only.
+  # Prerequisite: the key at $SNAP_SSH_KEY_FILE (default
+  # ~/.ssh/id_ed25519) must already be authorized for this instance
+  # (OS Login / authorized key) and the caller must have IAP tunnel
+  # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
+  local key_file port tunnel_pid rc tries
+  key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+  [ -r "$key_file" ] || die "remote_run requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
+    || die "could not allocate a local port for the IAP tunnel"
+  gcloud compute start-iap-tunnel "$TARGET_INSTANCE" 22 \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --local-host-port="127.0.0.1:$port" &
+  tunnel_pid=$!
+  tries=0
+  while [ "$tries" -lt 40 ]; do
+    if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then
+      break
+    fi
+    tries=$((tries + 1))
+    sleep 0.25
+  done
+  if [ "$tries" -ge 40 ]; then
+    kill "$tunnel_pid" 2>/dev/null || true
+    wait "$tunnel_pid" 2>/dev/null || true
+    die "IAP tunnel to $TARGET_INSTANCE did not become ready"
+  fi
+  local ssh_user
+  ssh_user="${SNAP_SSH_USER:-$(gcloud config get-value account 2>/dev/null | cut -d@ -f1)}"
+  [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "could not determine SSH user (set SNAP_SSH_USER)"; }
+  ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new -p "$port" "$ssh_user@127.0.0.1" "$1"
+  rc=$?
+  kill "$tunnel_pid" 2>/dev/null || true
+  wait "$tunnel_pid" 2>/dev/null || true
+  return "$rc"
 }
 
 reservation_verify() {
@@ -413,7 +446,14 @@ report_check() { # $1=name $2=pass|fail $3=actual value
 [ "$REMOTE_EXEC_PATH" = "$INSTALL_DIR/$BINARY_NAME" ] && report_check exec_start pass "$REMOTE_EXEC_PATH" || report_check exec_start fail "$REMOTE_EXEC_PATH (expected $INSTALL_DIR/$BINARY_NAME)"
 [ "$REMOTE_ENV_FILE_LISTED" = yes ] && report_check environment_file pass "$ENV_FILE" || report_check environment_file fail "$REMOTE_ENV_FILES (expected $ENV_FILE)"
 case "$REMOTE_SIGNAL" in 2|SIGINT|INT) report_check kill_signal pass "$REMOTE_SIGNAL" ;; *) report_check kill_signal fail "$REMOTE_SIGNAL" ;; esac
-case "$REMOTE_TIMEOUT" in ''|0|0s|infinity) report_check stop_timeout fail "$REMOTE_TIMEOUT" ;; *) report_check stop_timeout pass "$REMOTE_TIMEOUT" ;; esac
+# TimeoutStopUSec must be a positive, finite duration. Reject 0,
+# infinity, "unavailable", and malformed values — a unit that never
+# stops (or reports no timeout) must fail preflight, not pass it.
+if [[ "$REMOTE_TIMEOUT" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?$ ]]; then
+  report_check stop_timeout pass "$REMOTE_TIMEOUT"
+else
+  report_check stop_timeout fail "$REMOTE_TIMEOUT"
+fi
 [ "$REMOTE_SUDO_WRITABLE" = yes ] && report_check sudo_writable pass "$INSTALL_DIR" || report_check sudo_writable fail "$INSTALL_DIR (writable=$REMOTE_SUDO_WRITABLE)"
 echo "preflight: INFO active_state (actual=$REMOTE_STATE)"
 echo "preflight: INFO checkpoint (path=$REMOTE_CHECKPOINT_PATH meta=$REMOTE_CHECKPOINT_META)"
