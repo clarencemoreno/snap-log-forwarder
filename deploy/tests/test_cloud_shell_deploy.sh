@@ -306,6 +306,9 @@ elif sys.argv[1] == "verify":
     fail_after = os.environ.get("FAKE_GUARD_VERIFY_FAIL_AFTER")
     if fail_after is not None and n > int(fail_after):
         sys.exit(1)
+    fail_at = os.environ.get("FAKE_GUARD_VERIFY_FAIL_AT")
+    if fail_at is not None and n == int(fail_at):
+        sys.exit(1)
 elif sys.argv[1] == "release":
     if os.environ.get("FAKE_GUARD_RELEASE") == "1":
         sys.exit(1)
@@ -382,6 +385,23 @@ check_failure "compiler VM reservation ownership lost" \
 ! grep -q 'install.sh' "$TEST_ROOT/ssh-calls"
 ! grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
+
+# True mid-run loss: fail only the pre-deploy verify (#4 of 5). The VM
+# was started, so finish() must re-verify (#5, succeeds here) and stop
+# it, but must not deploy or release.
+: >"$TEST_ROOT/gcloud-calls"
+: >"$TEST_ROOT/guard-calls"
+: >"$TEST_ROOT/ssh-calls"
+rm -f "$TEST_ROOT/guard-verify-count"
+printf 'DEPLOY\n' | check_failure "compiler VM reservation ownership lost" \
+  "ownership lost at pre-deploy verify stops before deploy.sh, stops VM, retains reservation" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
+  FAKE_GUARD_VERIFY_FAIL_AT=4 "$SCRIPT" --sha "$FULL_SHA" --environment staging
+! grep -q 'install.sh' "$TEST_ROOT/ssh-calls"
+grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
+! grep -q '^release ' "$TEST_ROOT/guard-calls"
+[ "$(cat "$TEST_ROOT/guard-verify-count")" = 5 ]
 
 : >"$TEST_ROOT/events"
 printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
