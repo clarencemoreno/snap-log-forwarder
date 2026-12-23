@@ -18,6 +18,7 @@ BINARY_NAME=${BINARY_NAME:-snap-log-forwarder}
 ENV_FILE=${ENV_FILE:-/etc/default/${SERVICE_NAME}}
 UNIT=${UNIT:-/etc/systemd/system/${SERVICE_NAME}.service}
 LOCK_DIR=${LOCK_DIR:-/run/lock/snap-deploy}
+TMPFILES_CONF=${TMPFILES_CONF:-/etc/tmpfiles.d/snap-deploy.conf}
 SUDO=${SUDO:-sudo -n}
 # Explicit GCP project id for the staging sink contract. Required: there is
 # no silent default, because provisioning the wrong project is unrecoverable
@@ -27,7 +28,7 @@ GCL_PROJECT_ID=${GCL_PROJECT_ID:-}
 say() { printf 'provision: %s\n' "$*"; }
 fail() { printf 'provision: %s\n' "$*" >&2; exit 1; }
 
-for t in curl systemctl install stat id tee; do
+for t in curl systemctl install stat id tee systemd-tmpfiles; do
   command -v "$t" >/dev/null 2>&1 || fail "required tool missing: $t"
 done
 $SUDO true 2>/dev/null || fail "passwordless sudo required ('sudo -n' failed); configure sudoers first"
@@ -161,8 +162,50 @@ else
   say "toolchain ready: $(cargo --version)"
 fi
 
-# 2. Fixed lock dir — root-owned, exactly as install.sh requires.
+# 2. Fixed lock dir — root-owned, exactly as install.sh requires. /run is
+#    volatile, so also provision a tmpfiles rule that recreates the lock
+#    dir on every boot, and apply it for the current boot.
 $SUDO install -d -o root -g root -m 0755 "$LOCK_DIR"
+# Recreate the lock dir on boot via tmpfiles.d. Never clobber an
+# existing conf: adopt it only if it is a regular, non-symlink file
+# whose single line is exactly the expected rule; otherwise refuse
+# and leave it untouched. New files are published with privileged
+# mktemp + ln -T (no plain-ln fallback, which could follow a symlink).
+TMPFILES_RULE="d $LOCK_DIR 0755 root root -"
+if [ -L "$TMPFILES_CONF" ]; then
+  fail "tmpfiles conf $TMPFILES_CONF is a symlink — refusing; never following symlinks"
+fi
+if [ -e "$TMPFILES_CONF" ]; then
+  if [ ! -f "$TMPFILES_CONF" ]; then
+    fail "tmpfiles conf $TMPFILES_CONF exists but is not a regular file — refusing; inspect before retrying"
+  fi
+  if ! TMPFILES_EXISTING="$($SUDO cat -- "$TMPFILES_CONF" 2>/dev/null)"; then
+    fail "cannot read tmpfiles conf $TMPFILES_CONF with privileged cat — file untouched (fix ownership/mode, then re-run)"
+  fi
+  if [ "$TMPFILES_EXISTING" != "$TMPFILES_RULE" ]; then
+    fail "tmpfiles conf $TMPFILES_CONF exists with different content — refusing to clobber; inspect before retrying"
+  fi
+  say "tmpfiles conf $TMPFILES_CONF already present with the expected rule (left untouched)"
+else
+  TMPFILES_TMP="$($SUDO mktemp "$(dirname -- "$TMPFILES_CONF")/.snap-tmpfiles.XXXXXX")" \
+    || fail "privileged mktemp in $(dirname -- "$TMPFILES_CONF") failed"
+  printf '%s\n' "$TMPFILES_RULE" | $SUDO tee "$TMPFILES_TMP" >/dev/null
+  if $SUDO ln -T -- "$TMPFILES_TMP" "$TMPFILES_CONF" 2>/dev/null; then
+    $SUDO rm -f -- "$TMPFILES_TMP" 2>/dev/null || true
+  else
+    $SUDO rm -f -- "$TMPFILES_TMP" 2>/dev/null || true
+    # Publication lost a race: adopt only an exact, regular, non-symlink winner.
+    if [ ! -L "$TMPFILES_CONF" ] && [ -f "$TMPFILES_CONF" ] \
+       && [ "$($SUDO cat -- "$TMPFILES_CONF" 2>/dev/null || true)" = "$TMPFILES_RULE" ]; then
+      say "concurrent creator published the expected tmpfiles rule — adopted; not clobbering"
+    else
+      fail "concurrent publish raced and $TMPFILES_CONF is not the expected rule — refusing; inspect before retrying"
+    fi
+  fi
+fi
+$SUDO systemd-tmpfiles --create "$TMPFILES_CONF" \
+  || fail "systemd-tmpfiles --create $TMPFILES_CONF failed"
+[ -d "$LOCK_DIR" ] || fail "$LOCK_DIR missing after tmpfiles creation"
 
 # 3. Staging install dir (root-owned; installer writes via sudo) and state
 #    dirs owned by the deploy user (watched input + checkpoint).

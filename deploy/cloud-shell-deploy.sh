@@ -15,6 +15,7 @@ DEPLOY_SHA=""
 ENVIRONMENT=""
 CONFIRM_PRODUCTION=0
 DRY_RUN_ONLY=0
+PREFLIGHT_ONLY=0
 
 die() {
   echo "cloud-shell-deploy: $*" >&2
@@ -25,7 +26,12 @@ usage() {
   cat <<'EOF'
 Usage:
   deploy/cloud-shell-deploy.sh --sha <40-hex-sha> \
-    --environment <staging|production> [--confirm-production] [--dry-run-only]
+    --environment <staging|production> [--confirm-production] [--dry-run-only] [--preflight-only]
+
+--preflight-only is read-only: it reports each preflight check and exits
+without building, transferring, starting the VM, or changing the runtime.
+--dry-run-only and --preflight-only do not require --confirm-production
+for production; live production deploys do.
 
 Required for a live deploy:
   SNAP_DEPLOY_EVIDENCE_BUCKET  GCS bucket that receives the audit bundle
@@ -55,6 +61,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --dry-run-only)
       DRY_RUN_ONLY=1
+      shift
+      ;;
+    --preflight-only)
+      PREFLIGHT_ONLY=1
       shift
       ;;
     -h|--help)
@@ -109,8 +119,12 @@ case "$ENVIRONMENT" in
     INSTALL_DIR="${INSTALL_DIR:-/opt/snap}"
     ENV_FILE="${ENV_FILE:-/etc/snap/env}"
     GCL_LOG_NAME="${GCL_LOG_NAME:-titan-trader-diagnostics}"
-    [ "$CONFIRM_PRODUCTION" = 1 ] || \
-      die "production requires --confirm-production"
+    # Dry-run and preflight-only are not deployments: they do not require
+    # --confirm-production. Live production deploys still do.
+    if [ "$DRY_RUN_ONLY" = 0 ] && [ "$PREFLIGHT_ONLY" = 0 ]; then
+      [ "$CONFIRM_PRODUCTION" = 1 ] || \
+        die "production requires --confirm-production"
+    fi
     ;;
   *)
     die "unknown environment '$ENVIRONMENT'; expected staging or production"
@@ -131,37 +145,12 @@ printf '%s' "$VERIFY_TIMEOUT_SECS" | grep -Eq '^[1-9][0-9]*$' \
 printf '%s' "$STAGING_AUTO_STOP_SECS" | grep -Eq '^[1-9][0-9]*$' \
   || die "STAGING_AUTO_STOP_SECS must be a positive integer"
 
-if [ "$DRY_RUN_ONLY" = 0 ] && [ -z "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
+if [ "$DRY_RUN_ONLY" = 0 ] && [ "$PREFLIGHT_ONLY" = 0 ] && [ -z "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
   die "SNAP_DEPLOY_EVIDENCE_BUCKET is required for a live deploy"
 fi
 if [ -n "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
   validate_word "SNAP_DEPLOY_EVIDENCE_BUCKET" "$SNAP_DEPLOY_EVIDENCE_BUCKET"
 fi
-
-[ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
-[ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
-
-# Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
-if [ -x "$HOME/.cargo/bin/cargo" ]; then
-  export PATH="$HOME/.cargo/bin:$PATH"
-fi
-
-for command in git cargo rustc gcloud file sha256sum tar mktemp; do
-  command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
-done
-
-git -C "$REPO_DIR" fetch -q origin
-git -C "$REPO_DIR" cat-file -e "${DEPLOY_SHA}^{commit}" 2>/dev/null \
-  || die "unknown commit: $DEPLOY_SHA"
-git -C "$REPO_DIR" merge-base --is-ancestor "$DEPLOY_SHA" origin/main \
-  || die "refusing unmerged commit: $DEPLOY_SHA"
-FULL_SHA="$(git -C "$REPO_DIR" rev-parse "${DEPLOY_SHA}^{commit}")"
-[ "$FULL_SHA" = "$DEPLOY_SHA" ] || die "resolved SHA changed during validation"
-
-ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)')"
-[ -n "$ACTIVE_ACCOUNT" ] || die "gcloud has no active account"
-gcloud config get-value project >/dev/null 2>&1 \
-  || die "gcloud project configuration is unavailable"
 
 EVIDENCE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/snap-cloud-shell-deploy.XXXXXXXX")"
 umask 077
@@ -171,15 +160,15 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 upload_evidence() {
   local status="$1"
   printf '%s\n' "$status" > "$EVIDENCE_DIR/outcome.txt"
-  printf '%s\n' "$FULL_SHA" > "$EVIDENCE_DIR/git-sha.txt"
+  printf '%s\n' "${FULL_SHA:-unknown}" > "$EVIDENCE_DIR/git-sha.txt"
   printf '%s\n' "$ENVIRONMENT" > "$EVIDENCE_DIR/environment.txt"
   printf '%s\n%s\n%s\n' "$GCP_PROJECT" "$GCP_ZONE" "$TARGET_INSTANCE" \
     > "$EVIDENCE_DIR/target.txt"
   cp "$REPO_DIR/deploy.log" "$EVIDENCE_DIR/repo-deploy.log" 2>/dev/null || true
-  cp "$MANIFEST" "$EVIDENCE_DIR/manifest.env" 2>/dev/null || true
-  if [ "$DRY_RUN_ONLY" = 0 ] && [ -n "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
+  [ -n "${MANIFEST:-}" ] && cp "$MANIFEST" "$EVIDENCE_DIR/manifest.env" 2>/dev/null || true
+  if [ "$DRY_RUN_ONLY" = 0 ] && [ "$PREFLIGHT_ONLY" = 0 ] && [ -n "$SNAP_DEPLOY_EVIDENCE_BUCKET" ]; then
     local destination
-    destination="gs://$SNAP_DEPLOY_EVIDENCE_BUCKET/snap-log-forwarder/$FULL_SHA/$(date -u +%Y%m%dT%H%M%SZ)"
+    destination="gs://$SNAP_DEPLOY_EVIDENCE_BUCKET/snap-log-forwarder/${FULL_SHA:-unknown}/$(date -u +%Y%m%dT%H%M%SZ)"
     gcloud storage cp --recursive "$EVIDENCE_DIR" "$destination" \
       || return 1
     echo "evidence destination: $destination"
@@ -221,7 +210,7 @@ finish() {
   elif [ "$rc" != 0 ] || [ "$SUCCESS" != 1 ]; then
     upload_evidence failure || true
   fi
-  if [ -n "$BUILD_DIR" ]; then
+  if [ -n "${BUILD_DIR:-}" ]; then
     rm -rf "$BUILD_DIR"
   fi
   if [ "$rc" != 0 ] || [ "$SUCCESS" != 1 ]; then
@@ -234,13 +223,79 @@ finish() {
 }
 trap finish EXIT
 
+[ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
+[ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
+
+# Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
+if [ -x "$HOME/.cargo/bin/cargo" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+for command in git cargo rustc gcloud file sha256sum tar mktemp; do
+  command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+done
+
+git -C "$REPO_DIR" fetch -q origin
+git -C "$REPO_DIR" cat-file -e "${DEPLOY_SHA}^{commit}" 2>/dev/null \
+  || die "unknown commit: $DEPLOY_SHA"
+git -C "$REPO_DIR" merge-base --is-ancestor "$DEPLOY_SHA" origin/main \
+  || die "refusing unmerged commit: $DEPLOY_SHA"
+FULL_SHA="$(git -C "$REPO_DIR" rev-parse "${DEPLOY_SHA}^{commit}")"
+[ "$FULL_SHA" = "$DEPLOY_SHA" ] || die "resolved SHA changed during validation"
+
+ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)')"
+[ -n "$ACTIVE_ACCOUNT" ] || die "gcloud has no active account"
+gcloud config get-value project >/dev/null 2>&1 \
+  || die "gcloud project configuration is unavailable"
+
+
+
 remote_run() {
-  gcloud compute ssh "$TARGET_INSTANCE" \
-    --project="$GCP_PROJECT" \
-    --zone="$GCP_ZONE" \
-    --tunnel-through-iap \
-    --quiet \
-    --command "$1"
+  # Read-only transport: an IAP tunnel plus plain ssh with a single,
+  # pre-authorized key. Never `gcloud compute ssh` — it publishes the
+  # caller's public key into project metadata when one is not already
+  # present, which would mutate the project during --preflight-only.
+  # Prerequisite: the key at $SNAP_SSH_KEY_FILE (default
+  # ~/.ssh/id_ed25519) must already be authorized for this instance
+  # (OS Login / authorized key) and the caller must have IAP tunnel
+  # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
+  # SNAP_SSH_USER is required: OS Login POSIX usernames are not the
+  # Google account's email prefix, so guessing would reject authorized
+  # keys. HostKeyAlias pins host-key verification to this instance
+  # across the fresh local ports each tunnel allocates.
+  local key_file port tunnel_pid rc tries
+  key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+  [ -r "$key_file" ] || die "remote_run requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
+    || die "could not allocate a local port for the IAP tunnel"
+  gcloud compute start-iap-tunnel "$TARGET_INSTANCE" 22 \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --local-host-port="127.0.0.1:$port" &
+  tunnel_pid=$!
+  tries=0
+  while [ "$tries" -lt 40 ]; do
+    if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then
+      break
+    fi
+    tries=$((tries + 1))
+    sleep 0.25
+  done
+  if [ "$tries" -ge 40 ]; then
+    kill "$tunnel_pid" 2>/dev/null || true
+    wait "$tunnel_pid" 2>/dev/null || true
+    die "IAP tunnel to $TARGET_INSTANCE did not become ready"
+  fi
+  local ssh_user
+  ssh_user="${SNAP_SSH_USER:-}"
+  [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "SNAP_SSH_USER is required for IAP transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
+    -p "$port" "$ssh_user@127.0.0.1" "$1"
+  rc=$?
+  kill "$tunnel_pid" 2>/dev/null || true
+  wait "$tunnel_pid" 2>/dev/null || true
+  return "$rc"
 }
 
 reservation_verify() {
@@ -319,7 +374,7 @@ sudo -n systemd-run \
   die "failed to schedule staging VM auto-stop"
 }
 
-if [ "$ENVIRONMENT" = staging ]; then
+if [ "$ENVIRONMENT" = staging ] && [ "$PREFLIGHT_ONLY" = 0 ]; then
   if [ "$DRY_RUN_ONLY" = 1 ]; then
     status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
       --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)')" \
@@ -341,29 +396,89 @@ echo "  install: $INSTALL_DIR/$BINARY_NAME"
 echo "  environment file: $ENV_FILE"
 
 echo "[1/6] Checking GCP/IAP access and runtime service preconditions..."
-PREFLIGHT="$(
-  remote_run "
-set -eu
-STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME')
-EXEC_PATH=\$(systemctl show -p ExecStart --value '$SERVICE_NAME' | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
-SIGNAL=\$(systemctl show -p KillSignal --value '$SERVICE_NAME')
-TIMEOUT=\$(systemctl show -p TimeoutStopUSec --value '$SERVICE_NAME')
-ENV_FILES=\$(systemctl show -p EnvironmentFiles --value '$SERVICE_NAME')
-[ -d '$INSTALL_DIR' ]
-[ -d /run/lock/snap-deploy ]
-[ \"\$EXEC_PATH\" = '$INSTALL_DIR/$BINARY_NAME' ]
-printf '%s\\n' \"\$ENV_FILES\" | awk -v expected='$ENV_FILE' '{ for (i = 1; i <= NF; i++) if (\$i == expected) found = 1 } END { exit !found }'
-case \"\$SIGNAL\" in 2|SIGINT|INT) ;; *) exit 21;; esac
-case \"\$TIMEOUT\" in ''|0|0s|infinity) exit 22;; esac
-sudo -n test -w '$INSTALL_DIR'
-printf '%s|%s|%s|%s\n' \"\$STATE\" \"\$EXEC_PATH\" \"\$SIGNAL\" \"\$TIMEOUT\"
-"
-)" || die "remote preflight failed; runtime VM was not changed"
+# Non-aborting preflight collector: the remote script reports every check's
+# actual value as KEY=value lines and never aborts on a failed check, so a
+# failure names the missing piece instead of only "remote preflight failed".
+# The live gate below uses the same collector and fails if any check fails.
+PREFLIGHT_RAW="$(remote_run "# snap-preflight-collector
+STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
+EXEC_PATH=\$(systemctl show -p ExecStart --value '$SERVICE_NAME' 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' || true)
+SIGNAL=\$(systemctl show -p KillSignal --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
+TIMEOUT=\$(systemctl show -p TimeoutStopUSec --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
+ENV_FILES=\$(systemctl show -p EnvironmentFiles --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
+if [ -d '$INSTALL_DIR' ]; then INSTALL_DIR_EXISTS=yes; else INSTALL_DIR_EXISTS=no; fi
+if [ -d /run/lock/snap-deploy ]; then LOCK_DIR_EXISTS=yes; else LOCK_DIR_EXISTS=no; fi
+if printf '%s\n' \"\$ENV_FILES\" | awk -v expected='$ENV_FILE' '{ for (i = 1; i <= NF; i++) if (\$i == expected) found = 1 } END { exit !found }'; then ENV_FILE_LISTED=yes; else ENV_FILE_LISTED=no; fi
+if sudo -n test -w '$INSTALL_DIR' 2>/dev/null; then SUDO_WRITABLE=yes; else SUDO_WRITABLE=no; fi
+CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE' 2>/dev/null || true)
+CHECKPOINT_META=unavailable
+case \"\$CHECKPOINT_PATH\" in
+  /*) CHECKPOINT_META=\$(stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || echo unavailable);;
+esac
+printf 'STATE=%s\nEXEC_PATH=%s\nSIGNAL=%s\nTIMEOUT=%s\nENV_FILES=%s\nINSTALL_DIR_EXISTS=%s\nLOCK_DIR_EXISTS=%s\nENV_FILE_LISTED=%s\nSUDO_WRITABLE=%s\nCHECKPOINT_PATH=%s\nCHECKPOINT_META=%s\n' \"\$STATE\" \"\$EXEC_PATH\" \"\$SIGNAL\" \"\$TIMEOUT\" \"\$ENV_FILES\" \"\$INSTALL_DIR_EXISTS\" \"\$LOCK_DIR_EXISTS\" \"\$ENV_FILE_LISTED\" \"\$SUDO_WRITABLE\" \"\$CHECKPOINT_PATH\" \"\$CHECKPOINT_META\"
+")" || die "remote preflight failed; runtime VM was not changed"
 
-IFS='|' read -r REMOTE_STATE REMOTE_EXEC_PATH REMOTE_SIGNAL REMOTE_TIMEOUT \
-  <<<"$PREFLIGHT"
-[ -n "$REMOTE_EXEC_PATH" ] || die "remote preflight did not return an ExecStart path"
-echo "[OK] Remote preflight: state=$REMOTE_STATE signal=$REMOTE_SIGNAL stop-timeout=$REMOTE_TIMEOUT"
+REMOTE_STATE=""; REMOTE_EXEC_PATH=""; REMOTE_SIGNAL=""; REMOTE_TIMEOUT=""
+REMOTE_ENV_FILES=""; REMOTE_INSTALL_DIR_EXISTS=""; REMOTE_LOCK_DIR_EXISTS=""
+REMOTE_ENV_FILE_LISTED=""; REMOTE_SUDO_WRITABLE=""; REMOTE_CHECKPOINT_PATH=""
+REMOTE_CHECKPOINT_META=""
+while IFS='=' read -r key value; do
+  case "$key" in
+    STATE) REMOTE_STATE="$value" ;;
+    EXEC_PATH) REMOTE_EXEC_PATH="$value" ;;
+    SIGNAL) REMOTE_SIGNAL="$value" ;;
+    TIMEOUT) REMOTE_TIMEOUT="$value" ;;
+    ENV_FILES) REMOTE_ENV_FILES="$value" ;;
+    INSTALL_DIR_EXISTS) REMOTE_INSTALL_DIR_EXISTS="$value" ;;
+    LOCK_DIR_EXISTS) REMOTE_LOCK_DIR_EXISTS="$value" ;;
+    ENV_FILE_LISTED) REMOTE_ENV_FILE_LISTED="$value" ;;
+    SUDO_WRITABLE) REMOTE_SUDO_WRITABLE="$value" ;;
+    CHECKPOINT_PATH) REMOTE_CHECKPOINT_PATH="$value" ;;
+    CHECKPOINT_META) REMOTE_CHECKPOINT_META="$value" ;;
+  esac
+done <<< "$PREFLIGHT_RAW"
+
+PREFLIGHT_FAILED=0
+report_check() { # $1=name $2=pass|fail $3=actual value
+  if [ "$2" = pass ]; then
+    echo "preflight: PASS $1 (actual=$3)"
+  else
+    echo "preflight: FAIL $1 (actual=$3)"
+    PREFLIGHT_FAILED=1
+  fi
+}
+[ "$REMOTE_INSTALL_DIR_EXISTS" = yes ] && report_check install_dir pass "$INSTALL_DIR" || report_check install_dir fail "$INSTALL_DIR (exists=$REMOTE_INSTALL_DIR_EXISTS)"
+[ "$REMOTE_LOCK_DIR_EXISTS" = yes ] && report_check lock_dir pass "/run/lock/snap-deploy" || report_check lock_dir fail "/run/lock/snap-deploy (exists=$REMOTE_LOCK_DIR_EXISTS)"
+[ "$REMOTE_EXEC_PATH" = "$INSTALL_DIR/$BINARY_NAME" ] && report_check exec_start pass "$REMOTE_EXEC_PATH" || report_check exec_start fail "$REMOTE_EXEC_PATH (expected $INSTALL_DIR/$BINARY_NAME)"
+[ "$REMOTE_ENV_FILE_LISTED" = yes ] && report_check environment_file pass "$ENV_FILE" || report_check environment_file fail "$REMOTE_ENV_FILES (expected $ENV_FILE)"
+case "$REMOTE_SIGNAL" in 2|SIGINT|INT) report_check kill_signal pass "$REMOTE_SIGNAL" ;; *) report_check kill_signal fail "$REMOTE_SIGNAL" ;; esac
+# TimeoutStopUSec must be a positive, finite duration. Reject 0,
+# infinity, "unavailable", and malformed values — a unit that never
+# stops (or reports no timeout) must fail preflight, not pass it.
+# systemd renders compound spans as space-separated components
+# (e.g. "1min 30s"), so accept one or more positive components.
+if [[ "$REMOTE_TIMEOUT" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?( (0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?)*$ ]]; then
+  report_check stop_timeout pass "$REMOTE_TIMEOUT"
+else
+  report_check stop_timeout fail "$REMOTE_TIMEOUT"
+fi
+[ "$REMOTE_SUDO_WRITABLE" = yes ] && report_check sudo_writable pass "$INSTALL_DIR" || report_check sudo_writable fail "$INSTALL_DIR (writable=$REMOTE_SUDO_WRITABLE)"
+echo "preflight: INFO active_state (actual=$REMOTE_STATE)"
+echo "preflight: INFO checkpoint (path=$REMOTE_CHECKPOINT_PATH meta=$REMOTE_CHECKPOINT_META)"
+printf '%s\n' "$PREFLIGHT_RAW" > "$EVIDENCE_DIR/preflight.txt"
+PRE_DEPLOY_CHECKPOINT_META="$REMOTE_CHECKPOINT_META"
+
+if [ "$PREFLIGHT_ONLY" = 1 ]; then
+  if [ "$PREFLIGHT_FAILED" = 1 ]; then
+    echo "preflight-only: FAILED; runtime VM was not changed"
+    exit 1
+  fi
+  echo "preflight-only: all checks passed; runtime VM was not changed"
+  SUCCESS=1
+  exit 0
+fi
+[ "$PREFLIGHT_FAILED" = 0 ] || die "remote preflight failed; runtime VM was not changed"
+echo "[OK] Remote preflight: state=$REMOTE_STATE signal=$REMOTE_SIGNAL stop-timeout=$REMOTE_TIMEOUT checkpoint=$REMOTE_CHECKPOINT_META"
 
 echo "[2/6] Running tests and building the exact merged SHA..."
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/snap-cloud-shell-build.XXXXXXXX")"
@@ -446,7 +561,7 @@ printf '%s|%s|%s|%s\n' \"\$STATE\" \"\$PID\" \"\$SUM\" \"\$CHECKPOINT_META\"
 )" || die "runtime binary verification failed after deployment"
 IFS='|' read -r VERIFY_STATE VERIFY_PID VERIFY_SHA VERIFY_CHECKPOINT \
   <<<"$REMOTE_RESULT"
-echo "[OK] Runtime verification: state=$VERIFY_STATE pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT"
+echo "[OK] Runtime verification: state=$VERIFY_STATE pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT (pre-deploy checkpoint=$PRE_DEPLOY_CHECKPOINT_META)"
 
 echo "[6/6] Waiting for a post-deployment Cloud Logging record..."
 LOG_SEEN=0

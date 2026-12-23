@@ -69,7 +69,8 @@ deploy-cloud-shell:
 		--sha "$(SHA)" \
 		--environment "$(ENVIRONMENT)" \
 		$(if $(filter 1,$(CONFIRM_PRODUCTION)),--confirm-production) \
-		$(if $(filter 1,$(DRY_RUN_ONLY)),--dry-run-only)
+		$(if $(filter 1,$(DRY_RUN_ONLY)),--dry-run-only) \
+		$(if $(filter 1,$(PREFLIGHT_ONLY)),--preflight-only)
 
 # Deploy origin/main to the staging VM without requiring SHA or ENVIRONMENT
 # arguments. Requires SNAP_DEPLOY_EVIDENCE_BUCKET for the live deploy.

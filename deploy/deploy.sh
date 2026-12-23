@@ -69,11 +69,60 @@ sha256_file() {
 # tunnels through Identity-Aware Proxy via the gcloud CLI, which is the only
 # route when external SSH is firewalled off. TRADER_HOST is a user@host for
 # ssh and a bare GCE instance name for gcp_iap.
+#
+# gcp_iap never uses `gcloud compute ssh`/`gcloud compute scp`: both publish
+# the caller's public key into project metadata when one is not already
+# present, mutating the project on every deploy. Instead, open an IAP tunnel
+# with `gcloud compute start-iap-tunnel` and use plain ssh/scp with a
+# pre-authorized key (SNAP_SSH_KEY_FILE, default ~/.ssh/id_ed25519).
+# IdentitiesOnly + BatchMode refuse any other key or prompt.
+iap_tunnel_start() {
+  local key_file port tries
+  key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+  [ -r "$key_file" ] || die "gcp_iap requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
+    || die "could not allocate a local port for the IAP tunnel"
+  gcloud compute start-iap-tunnel "$TRADER_HOST" 22 \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --local-host-port="127.0.0.1:$port" &
+  IAP_TUNNEL_PID=$!
+  IAP_PORT="$port"
+  tries=0
+  while [ "$tries" -lt 40 ]; do
+    if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then
+      break
+    fi
+    tries=$((tries + 1))
+    sleep 0.25
+  done
+  if [ "$tries" -ge 40 ]; then
+    kill "$IAP_TUNNEL_PID" 2>/dev/null || true
+    wait "$IAP_TUNNEL_PID" 2>/dev/null || true
+    die "IAP tunnel to $TRADER_HOST did not become ready"
+  fi
+  IAP_SSH_USER="${SNAP_SSH_USER:-}"
+  [ -n "$IAP_SSH_USER" ] || { kill "$IAP_TUNNEL_PID" 2>/dev/null || true; wait "$IAP_TUNNEL_PID" 2>/dev/null || true; die "SNAP_SSH_USER is required for gcp_iap transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  IAP_HOST_KEY_ALIAS="$GCP_PROJECT-$GCP_ZONE-$TRADER_HOST"
+  IAP_KEY_FILE="$key_file"
+}
+
+iap_tunnel_stop() {
+  kill "$IAP_TUNNEL_PID" 2>/dev/null || true
+  wait "$IAP_TUNNEL_PID" 2>/dev/null || true
+}
+
 remote_run() {
   case "$SSH_TRANSPORT" in
     ssh)     ssh "$TRADER_HOST" "$1" ;;
-    gcp_iap) gcloud compute ssh "$TRADER_HOST" --project="$GCP_PROJECT" \
-               --zone="$GCP_ZONE" --tunnel-through-iap --command "$1" ;;
+    gcp_iap)
+      iap_tunnel_start
+      ssh -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=accept-new \
+        -o HostKeyAlias="$IAP_HOST_KEY_ALIAS" \
+        -p "$IAP_PORT" "$IAP_SSH_USER@127.0.0.1" "$1"
+      local rc=$?
+      iap_tunnel_stop
+      return "$rc" ;;
     *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
   esac
 }
@@ -81,8 +130,16 @@ remote_run() {
 remote_copy() {
   case "$SSH_TRANSPORT" in
     ssh)     scp -q "$1" "$TRADER_HOST:$2" ;;
-    gcp_iap) gcloud compute scp "$1" "$TRADER_HOST:$2" --project="$GCP_PROJECT" \
-               --zone="$GCP_ZONE" --tunnel-through-iap ;;
+    gcp_iap)
+      iap_tunnel_start
+      scp -q -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=accept-new \
+        -o HostKeyAlias="$IAP_HOST_KEY_ALIAS" \
+        -P "$IAP_PORT" \
+        "$1" "$IAP_SSH_USER@127.0.0.1:$2"
+      local rc=$?
+      iap_tunnel_stop
+      return "$rc" ;;
     *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
   esac
 }
@@ -104,6 +161,8 @@ case "$SSH_TRANSPORT" in
     [ -n "$GCP_PROJECT" ] || die "GCP_PROJECT is required when SSH_TRANSPORT=gcp_iap"
     [ -n "$GCP_ZONE" ] || die "GCP_ZONE is required when SSH_TRANSPORT=gcp_iap"
     command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found on this machine"
+    command -v python3 >/dev/null 2>&1 || die "python3 not found on this machine (needed for IAP tunnel port allocation)"
+    [ -r "${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}" ] || die "gcp_iap requires a pre-authorized SSH key at ${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519} (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
     ;;
   *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
 esac
