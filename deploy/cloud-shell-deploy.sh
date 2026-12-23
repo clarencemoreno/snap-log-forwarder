@@ -449,7 +449,9 @@ case "$REMOTE_SIGNAL" in 2|SIGINT|INT) report_check kill_signal pass "$REMOTE_SI
 # TimeoutStopUSec must be a positive, finite duration. Reject 0,
 # infinity, "unavailable", and malformed values — a unit that never
 # stops (or reports no timeout) must fail preflight, not pass it.
-if [[ "$REMOTE_TIMEOUT" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?$ ]]; then
+# systemd renders compound spans as space-separated components
+# (e.g. "1min 30s"), so accept one or more positive components.
+if [[ "$REMOTE_TIMEOUT" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?( (0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)(usec|us|ms|msec|s|sec|m|min|h|hr|d|day|w|week)?)*$ ]]; then
   report_check stop_timeout pass "$REMOTE_TIMEOUT"
 else
   report_check stop_timeout fail "$REMOTE_TIMEOUT"

@@ -252,7 +252,7 @@ done
 echo "ok preflight-only fails on each check in isolation without side effects"
 
 # stop_timeout accepts only positive, finite durations.
-for bad_timeout in unavailable infinity 0 0s 0.0s abc 35secx -5s; do
+for bad_timeout in unavailable infinity 0 0s 0.0s abc 35secx -5s "1min 0s" "0s 30s"; do
   : >"$TEST_ROOT/gcloud-calls"
   check_failure "preflight: FAIL stop_timeout" \
     "stop_timeout rejects '$bad_timeout'" \
@@ -260,7 +260,7 @@ for bad_timeout in unavailable infinity 0 0s 0.0s abc 35secx -5s; do
     FAKE_PREFLIGHT_OVERRIDE="TIMEOUT=$bad_timeout" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
     "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
 done
-for good_timeout in 35sec 35s 35 1min 0.5s 2h; do
+for good_timeout in 35sec 35s 35 1min 0.5s 2h "1min 30s" "1h 30min" "1min 22s"; do
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
     FAKE_PREFLIGHT_OVERRIDE="TIMEOUT=$good_timeout" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
     "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
