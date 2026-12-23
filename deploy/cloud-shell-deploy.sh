@@ -296,11 +296,11 @@ remote_run() {
   local ssh_user
   ssh_user="${SNAP_SSH_USER:-}"
   [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "SNAP_SSH_USER is required for IAP transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  rc=0
   ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=accept-new \
     -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
-    -p "$port" "$ssh_user@127.0.0.1" "$1"
-  rc=$?
+    -p "$port" "$ssh_user@127.0.0.1" "$1" || rc=$?
   kill "$tunnel_pid" 2>/dev/null || true
   wait "$tunnel_pid" 2>/dev/null || true
   return "$rc"

@@ -76,6 +76,10 @@ cat >"$STUB/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -e
 printf '%s\n' "$*" >> "$TEST_ROOT/ssh-calls"
+if [ "${FAKE_SSH_FAIL:-0}" = 1 ]; then
+  echo "ssh: connect to host 127.0.0.1: Connection reset by peer" >&2
+  exit 255
+fi
 case "$*" in
   *snap-preflight-collector*)
     if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
@@ -163,6 +167,13 @@ check_failure "remote preflight failed" \
   "production dry-run is exempt from confirmation but still gated by preflight" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
   SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
+
+# An ssh failure inside remote_run must return to the caller (which dies
+# with "remote preflight failed"), not kill the script silently via set -e.
+check_failure "remote preflight failed" \
+  "ssh failure in remote_run returns to caller instead of silent set -e exit" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_SSH_FAIL=1 \
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
 
 PATH="$STUB:$PATH" \
 TEST_ROOT="$TEST_ROOT" \
