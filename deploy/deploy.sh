@@ -100,8 +100,9 @@ iap_tunnel_start() {
     wait "$IAP_TUNNEL_PID" 2>/dev/null || true
     die "IAP tunnel to $TRADER_HOST did not become ready"
   fi
-  IAP_SSH_USER="${SNAP_SSH_USER:-$(gcloud config get-value account 2>/dev/null | cut -d@ -f1)}"
-  [ -n "$IAP_SSH_USER" ] || { kill "$IAP_TUNNEL_PID" 2>/dev/null || true; wait "$IAP_TUNNEL_PID" 2>/dev/null || true; die "could not determine SSH user (set SNAP_SSH_USER)"; }
+  IAP_SSH_USER="${SNAP_SSH_USER:-}"
+  [ -n "$IAP_SSH_USER" ] || { kill "$IAP_TUNNEL_PID" 2>/dev/null || true; wait "$IAP_TUNNEL_PID" 2>/dev/null || true; die "SNAP_SSH_USER is required for gcp_iap transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  IAP_HOST_KEY_ALIAS="$GCP_PROJECT-$GCP_ZONE-$TRADER_HOST"
   IAP_KEY_FILE="$key_file"
 }
 
@@ -116,7 +117,9 @@ remote_run() {
     gcp_iap)
       iap_tunnel_start
       ssh -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
-        -o StrictHostKeyChecking=accept-new -p "$IAP_PORT" "$IAP_SSH_USER@127.0.0.1" "$1"
+        -o StrictHostKeyChecking=accept-new \
+        -o HostKeyAlias="$IAP_HOST_KEY_ALIAS" \
+        -p "$IAP_PORT" "$IAP_SSH_USER@127.0.0.1" "$1"
       local rc=$?
       iap_tunnel_stop
       return "$rc" ;;
@@ -130,7 +133,9 @@ remote_copy() {
     gcp_iap)
       iap_tunnel_start
       scp -q -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
-        -o StrictHostKeyChecking=accept-new -P "$IAP_PORT" \
+        -o StrictHostKeyChecking=accept-new \
+        -o HostKeyAlias="$IAP_HOST_KEY_ALIAS" \
+        -P "$IAP_PORT" \
         "$1" "$IAP_SSH_USER@127.0.0.1:$2"
       local rc=$?
       iap_tunnel_stop

@@ -26,6 +26,8 @@ check_failure() {
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
+# Explicit SSH user: the scripts must not guess it from the account email.
+export SNAP_SSH_USER=operator
 FULL_SHA="$(git -C "$REPO_DIR" rev-parse origin/main)"
 
 check_failure "--environment is required" \
@@ -216,6 +218,15 @@ grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only-bucket.o
 ! grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
 grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls"
 grep -Fq "IdentitiesOnly=yes" "$TEST_ROOT/ssh-calls"
+grep -Fq "HostKeyAlias=portfolio-manager-485109-us-central1-a-titan-compiler-vm" "$TEST_ROOT/ssh-calls"
+grep -Fq "operator@127.0.0.1" "$TEST_ROOT/ssh-calls"
+PASS=$((PASS + 1))
+echo "ok preflight-only uses explicit SSH user and stable HostKeyAlias"
+
+check_failure "SNAP_SSH_USER is required" \
+  "IAP transport refuses to guess the SSH user from the account email" \
+  env -u SNAP_SSH_USER PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
 PASS=$((PASS + 1))
 echo "ok preflight-only with evidence bucket uploads nothing and publishes no key"
 

@@ -30,6 +30,7 @@ esac
 EOF
   cat > "$STUB/ssh" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_ROOT/ssh_calls"
 # Skip option values (-i/-o/-p/-P) and the host; the last arg is the command.
 cmd=""
 while [ $# -gt 0 ]; do
@@ -43,6 +44,7 @@ exec bash -c "$cmd"
 EOF
   cat > "$STUB/scp" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_ROOT/scp_calls"
 SRC=""; DST=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -280,6 +282,7 @@ EOF
 
 run_deploy() { # run_deploy <bin-content> <sha> — env defaults for the fake runtime VM
   TRADER_HOST=fake SSH_TRANSPORT="${SSH_TRANSPORT:-ssh}" GCP_PROJECT="${GCP_PROJECT:-}" GCP_ZONE="${GCP_ZONE:-}" \
+  SNAP_SSH_USER="${SNAP_SSH_USER-operator}" \
   SNAP_SSH_KEY_FILE="$FAKE_ROOT/id_ed25519" \
   REMOTE_SUDO="${REMOTE_SUDO:-}" REMOTE_STAGING_ROOT="${REMOTE_STAGING_ROOT:-$FAKE_ROOT/staging}" \
   STUB_FAIL_MV_T="${STUB_FAIL_MV_T:-}" STUB_CHMOD_FAIL="${STUB_CHMOD_FAIL:-}" STUB_CRASH_INSTALL="${STUB_CRASH_INSTALL:-}" STUB_SILENT_INSTALL="${STUB_SILENT_INSTALL:-}" STUB_EXEC_START="${STUB_EXEC_START:-$FAKE_ROOT/opt/snap/snap-log-forwarder}" \
@@ -541,6 +544,16 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
 ! grep -Eq 'gcloud (ssh|scp) ' "$FAKE_ROOT/gcloud_calls" 2>/dev/null \
   && check "never used gcloud ssh/scp (key-publishing)" yes yes || check "never used gcloud ssh/scp (key-publishing)" yes no
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=none"*) check "audit records rollback=none" yes yes ;; *) check "audit records rollback=none" yes no ;; esac
+grep -Fq "HostKeyAlias=fake-project-us-test-1a-fake" "$FAKE_ROOT/ssh_calls" \
+  && check "ssh uses stable HostKeyAlias" yes yes || check "ssh uses stable HostKeyAlias" yes no
+grep -Fq "HostKeyAlias=fake-project-us-test-1a-fake" "$FAKE_ROOT/scp_calls" \
+  && check "scp uses stable HostKeyAlias" yes yes || check "scp uses stable HostKeyAlias" yes no
+grep -Fq "operator@127.0.0.1" "$FAKE_ROOT/ssh_calls" \
+  && check "ssh uses explicit SNAP_SSH_USER" yes yes || check "ssh uses explicit SNAP_SSH_USER" yes no
+SNAP_SSH_USER='' SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
+  run_deploy NEWBIN "$MERGED_SHA" >"$FAKE_ROOT/no-user.out" 2>&1
+grep -Fq "SNAP_SSH_USER is required" "$FAKE_ROOT/no-user.out" \
+  && check "gcp_iap without SNAP_SSH_USER refuses to guess" yes yes || check "gcp_iap without SNAP_SSH_USER refuses to guess" yes no
 GCP_PROJECT='' SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 check "gcp_iap without GCP_PROJECT exits 2" 2 $?
 

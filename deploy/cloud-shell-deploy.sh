@@ -259,6 +259,10 @@ remote_run() {
   # ~/.ssh/id_ed25519) must already be authorized for this instance
   # (OS Login / authorized key) and the caller must have IAP tunnel
   # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
+  # SNAP_SSH_USER is required: OS Login POSIX usernames are not the
+  # Google account's email prefix, so guessing would reject authorized
+  # keys. HostKeyAlias pins host-key verification to this instance
+  # across the fresh local ports each tunnel allocates.
   local key_file port tunnel_pid rc tries
   key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
   [ -r "$key_file" ] || die "remote_run requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
@@ -282,10 +286,12 @@ remote_run() {
     die "IAP tunnel to $TARGET_INSTANCE did not become ready"
   fi
   local ssh_user
-  ssh_user="${SNAP_SSH_USER:-$(gcloud config get-value account 2>/dev/null | cut -d@ -f1)}"
-  [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "could not determine SSH user (set SNAP_SSH_USER)"; }
+  ssh_user="${SNAP_SSH_USER:-}"
+  [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "SNAP_SSH_USER is required for IAP transport (OS Login usernames are not the email prefix); refusing to guess"; }
   ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
-    -o StrictHostKeyChecking=accept-new -p "$port" "$ssh_user@127.0.0.1" "$1"
+    -o StrictHostKeyChecking=accept-new \
+    -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
+    -p "$port" "$ssh_user@127.0.0.1" "$1"
   rc=$?
   kill "$tunnel_pid" 2>/dev/null || true
   wait "$tunnel_pid" 2>/dev/null || true
