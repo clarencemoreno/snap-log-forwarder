@@ -14,8 +14,10 @@ staging acceptance gates production migration.
       KillSignal, TimeoutStopUSec), binary path/digest/mtime, EnvironmentFile
       key names only, checkpoint path (name only), and last journal timestamp.
       Record in a local note; print no secret values.
-- [x] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
-      if present) or record "unit absent" as the baseline.
+- [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
+      if present) or record "unit absent" as the baseline. DEFERRED: staging
+      VM was TERMINATED at Phase 0; starting it requires an owned reservation
+      session (Phase 2). Tasks 2.2/2.4 do not capture this baseline.
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
