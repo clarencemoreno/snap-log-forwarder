@@ -1,6 +1,10 @@
 # Phase 2 evidence — staging provisioning (2026-12-23/24)
 
-Recorded from the operator session. GCS evidence bundles and local
+Recorded from the operator session. No captured command output or GCS
+artifact paths were retained in the repo for these runs — this file is
+a session record only. Task 2.4 is therefore left unchecked (it
+requires saved diagnostic output); re-run it and save the output to
+`evidence/` before checking off. GCS evidence bundles and local
 evidence directories were retained per run; run IDs below are the
 reservation identities used.
 
@@ -39,7 +43,7 @@ reservation identities used.
 
 ## 2.5 Dry-run
 
-- `make deploy-cloud-shell SHA=<merged> ENVIRONMENT=staging DRY_RUN_ONLY=1`
+- `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging DRY_RUN_ONLY=1`
   completed: preflight green, tests passed, stopped before transfer.
   No binary, service, or config change. The dry-run required an
   already-`RUNNING` VM and did not start the VM or arm a timer.

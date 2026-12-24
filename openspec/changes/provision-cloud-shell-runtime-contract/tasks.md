@@ -18,11 +18,16 @@ alone do not count.
       key names only, checkpoint path (name only), and last journal timestamp.
       Record in a local note; print no secret values. Evidence: `evidence/phase0.md`.
 - [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
-      if present) or record "unit absent" as the baseline. DEFERRED: staging
-      VM was TERMINATED at Phase 0; starting it requires an owned reservation
-      session (Phase 2). This is a distinct step: capture the baseline as
-      the first action of the Phase 2 session (after 2.1, before 2.2
-      provisioning). Tasks 2.2/2.4 do not capture this baseline.
+      if present) or record "unit absent" as the baseline. **MISSED
+      PREREQUISITE — exception recorded.** Provisioning (2.2) was
+      completed before this baseline was captured, so a capture now
+      would describe the provisioned state, not the original baseline.
+      The provisioned state is recorded in `evidence/phase2.md`. Do not
+      claim a pre-provisioning baseline exists. Recovery is task 0.3a.
+- [ ] 0.3a Recovery for missed 0.3: before 2.6, capture the current
+      staging state (unit, EnvironmentFile keys, checkpoint path) and
+      record it explicitly as a **post-provisioning** baseline in
+      `evidence/phase2.md`. This does not retroactively satisfy 0.3.
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
@@ -66,10 +71,14 @@ owned by someone else — never take over another run.
 
 ### 2.0 Single-host and access rules (binding for all Phase 2 work)
 
-- **One host only: `titan-compiler-vm`.** It is both the build host and
-  the staging target. Never create a new VM (no throwaway builder VMs);
-  a VM created outside the wrapper has no auto-stop timer and no
-  `finish()` trap, so it runs until manually stopped.
+- **Single host only.** The builder is the invoking host (Google Cloud
+  Shell — `deploy/cloud-shell-deploy.sh` builds on the invoking host,
+  lines 492–498). The staging target is `titan-compiler-vm` only.
+  Never create a new VM (no throwaway builder VMs): a VM created
+  outside the wrapper has no auto-stop timer and no `finish()` trap,
+  so it runs until manually stopped. Running the wrapper *on*
+  `titan-compiler-vm` is not a supported flow — the live path refuses
+  an already-`RUNNING` target (lines 336–338).
 - **IAP tunnel only.** All VM access is via `gcloud compute
   start-iap-tunnel` (production code; `--tunnel-through-iap` appears
   only in test stubs). Direct SSH is firewalled off (only
@@ -133,13 +142,16 @@ owned by someone else — never take over another run.
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
       Done 2026-12-23: all three values verified as generated. Evidence: `evidence/phase2.md`.
-- [x] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
+- [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
       owned session**; all checks must pass. Save the diagnostic output as
       evidence.
-      Done 2026-12-24: all 7 checks passed (after the host-gate exemption
-      for preflight/dry-run, PR #29-era fix `e3bd425`). Evidence: `evidence/phase2.md`.
+      Run 2026-12-24: all 7 checks passed (after the host-gate exemption
+      for preflight/dry-run, PR #29-era fix `e3bd425`). **Unchecked:**
+      the diagnostic output was not retained as a repo artifact — only
+      this session record exists. Re-run and save the output to
+      `evidence/` before checking off.
 - [x] 2.5 Run the dry-run **inside the owned session**:
-      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`.
+      `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging DRY_RUN_ONLY=1`.
       The dry-run itself must never start the VM or arm a timer (merged
       PR #25 behavior: it requires an already-running VM). Confirm no
       binary, service, or config change.
