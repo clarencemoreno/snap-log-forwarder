@@ -176,7 +176,7 @@ production deployment or prove the Cloud Shell wrapper end to end.
 | #3 | `d17465a` | Docs only: retain GCE metadata GET guidance. Its metadata fix was already merged via #10; no duplicate fix remains. |
 | #28 | `cf3a9d7` | Phase 1: preflight diagnostics / `--preflight-only` (non-mutating runtime-contract checks). |
 | #29 | `be52d9e` | `remote_run` ssh-failure fix (guarded exit-code capture + `FAKE_SSH_FAIL` regression test). |
-| #30 | `50a8a68` | Phase 2 OpenSpec reconciliation: single-host/IAP/shutdown rules, evidence/phase2.md, deploy SHA re-pinned to `be52d9e`. |
+| #30 | `50a8a68` | Phase 2 OpenSpec reconciliation: single-host/IAP/shutdown rules, `evidence/phase2.md`, deploy SHA re-pinned to `be52d9e`. |
 
 ## Remaining work, in order
 
