@@ -9,8 +9,8 @@ remaining engineering and deployment work without relying on chat history.
 heads before acting; several reviews in this project were invalidated
 by later pushes.
 
-**State at this snapshot:** PRs #1–#30 are merged; there are no open
-PRs. The repo has no GitHub Actions workflow or normal CI checks —
+**State at this snapshot:** PRs #1–#30 are merged (PR #27 was never
+opened); no open PRs on `main` (this docs PR is open against it). The repo has no GitHub Actions workflow or normal CI checks —
 treat author-reported test totals in PR comments as claims for that
 SHA, not as CI status. Run/check the current revision before relying
 on a number.
@@ -18,12 +18,13 @@ on a number.
 **Current work:** the `provision-cloud-shell-runtime-contract`
 OpenSpec change. Phase 1 (preflight diagnostics) is complete
 (PR #28, `cf3a9d7`). Phase 2 staging provisioning was run but its
-evidence was not retained, so tasks 2.1–2.5 are unchecked pending
-evidence re-runs; the live staging deploy (2.6) has not run.
+evidence not retained, so tasks 2.1–2.5 are unchecked pending
+evidence re-runs (2.5a stays checked — its evidence is the PR #29
+merge); the live staging deploy (2.6) has not run.
 Production has not been migrated. See
 `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
 for the authoritative task list and
-`evidence/phase2.md` for the (session-record-only) Phase 2 notes.
+`openspec/changes/provision-cloud-shell-runtime-contract/evidence/phase2.md` for the (session-record-only) Phase 2 notes.
 
 ## Mission and design intent
 
@@ -189,27 +190,29 @@ production deployment or prove the Cloud Shell wrapper end to end.
    Then fix 2.5b (already-`RUNNING` gap: live wrapper dies at
    `cloud-shell-deploy.sh:336-338` before arming the timer) and 2.5d
    (`finish()` must verify `TERMINATED`), with tests.
-2. **Run the Cloud Shell staging path end-to-end (2.6).** Live staging
-   trial only, staging target and isolated configuration. Require: the
-   running `/proc/<MainPID>/exe` digest matches the manifest; a fresh
-   staging log arrives; checkpoint progress is visible; `.prev`
-   matches the pre-deploy digest; and a forced health failure exits
-   nonzero, records `rollback=restored`, restores the old digest, and
-   resumes forwarding. Investigate an unknown outcome before
-   retrying. Save the Cloud Shell evidence bundle and check off the
-   unchecked validation items with actual evidence.
-3. **Production stays gated.** Before any production rollout, complete
+2. **Run the Cloud Shell staging path end-to-end (2.6).** First stop
+   the VM and confirm `TERMINATED` with no termination schedule, then
+   release the reservation. Live staging trial only, staging target
+   and isolated configuration, all six wrapper steps. Require: the
+   running `/proc/<MainPID>/exe` digest matches the manifest and the
+   checkpoint meta changes. Save the Cloud Shell evidence bundle.
+3. **Forced health-failure drill (2.8).** Require: `.prev` matches the
+   pre-deploy digest; a forced health failure exits nonzero, records
+   `rollback=restored`, restores the old digest, and resumes
+   forwarding. Investigate an unknown outcome before retrying.
+4. **Production stays gated.** Before any production rollout, complete
    the Cloud Shell staging acceptance first; confirm amd64/target
    evidence and the exact production config (actual baseline:
    `/usr/local/bin`, `/etc/default/snap-log-forwarder`,
-   `TimeoutStopUSec=45s` — see `evidence/phase0.md`); validate actual
+   `TimeoutStopUSec=45s` — see
+   `openspec/changes/provision-cloud-shell-runtime-contract/evidence/phase0.md`); validate actual
    IAP failure behavior, application health beyond `systemctl
    is-active`, least-privilege lock/sudo access, and rollback across
    distinct binaries. Obtain explicit user production approval.
-4. **Close task 3.2.** Repeat the integration suite on an amd64
+5. **Close task 3.2.** Repeat the integration suite on an amd64
    target, or record an explicit operator decision to accept the
    aarch64 evidence.
-5. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in
+6. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in
    the compiler deployment change) is explicitly optional/deferred. Do
    not make the opt-in Debian integration suite a per-change test; run
    it selectively on its dedicated Debian VM. The other OpenSpec

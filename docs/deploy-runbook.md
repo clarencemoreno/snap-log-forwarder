@@ -1,13 +1,14 @@
 # Deploy Runbook — snap-log-forwarder → trader VM
 
-This is the operator procedure for the compiler-VM-only deploy path (OpenSpec
-change `compiler-vm-deploy`). The scripts do the heavy lifting; this runbook
+This is the operator procedure for the Cloud Shell deploy path (OpenSpec
+changes `compiler-vm-deploy` and `provision-cloud-shell-runtime-contract`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
-**Status (updated 2026-12-24, `main` = `50a8a68`):** Phase 1
+**Status (updated 2026-12-25, `main` = `50a8a68`):** Phase 1
 preflight diagnostics is complete (PR #28, `cf3a9d7`). Phase 2
 staging provisioning was run but its evidence was not retained, so
-tasks 2.1–2.5 are unchecked pending evidence re-runs; the live
+tasks 2.1–2.5 are unchecked pending evidence re-runs (2.5a stays
+checked — its evidence is the PR #29 merge); the live
 staging deploy (2.6) has not run. Production has not been migrated.
 The Cloud Shell wrapper is the current deploy path; the direct
 `deploy.sh`/`install.sh` path below remains independently runnable.
@@ -24,7 +25,7 @@ verified `TERMINATED`.
 
 ## 0. Prerequisites (one-time)
 
-On the **compiler VM** (build/staging box, NOT the runtime VM):
+On the **invoking host** (Google Cloud Shell; `titan-compiler-vm` is the staging target, NOT the build host):
 
 - Repo cloned; `origin` reachable; `cargo` toolchain working (`make test` green).
 - SSH access to the runtime VM, via one of two transports:
@@ -202,12 +203,14 @@ make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging PREFLIGHT_ONLY
 ```
 
 Runs the remote runtime-contract checks (unit, EnvironmentFile,
-checkpoint, stop timeout) and exits without starting the VM, arming a
-timer, or changing anything. Requires an already-`RUNNING` VM and an
-owned reservation session; save the diagnostic output as evidence
-(task 2.4). Preflight-only and dry-run bypass the wrapper's
-reservation acquisition — ownership is operator discipline until
-2.5b/2.5d are fixed.
+checkpoint, stop timeout, install_dir, lock_dir, kill_signal,
+sudo_writable) and exits without starting the VM, arming a timer, or
+changing anything. Requires an already-`RUNNING` VM and an owned
+reservation session; save the diagnostic output as evidence (task
+2.4). Preflight-only and dry-run bypass the wrapper's reservation
+acquisition (`cloud-shell-deploy.sh:385-395`) — ownership is operator
+discipline; no open task yet addresses reservation acquisition for
+preflight/dry-run.
 
 ### Google Cloud Shell wrapper
 
@@ -293,7 +296,7 @@ specific:
 
 The staging values match `deploy/provision.sh`; production retains its
 separate service contract. **Actual production baseline (captured
-2026-12-23, `evidence/phase0.md`):** unit `snap-log-forwarder`,
+2026-12-23, `openspec/changes/provision-cloud-shell-runtime-contract/evidence/phase0.md`):** unit `snap-log-forwarder`,
 `ExecStart=/usr/local/bin/snap-log-forwarder`,
 `EnvironmentFiles=/etc/default/snap-log-forwarder`,
 `TimeoutStopUSec=45s`, checkpoint
@@ -440,10 +443,10 @@ ownership/symlink/mode rejection and SSH-disconnect → `rollback=unknown`
 plus staging retention remain deploy.sh-side behaviors covered by the
 stubbed harness and failure playbook.
 
-> **Status: written, not yet executed.** Run this suite selectively, not as a
-> per-change gate. Record its output in
-> `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 when the first run
-> happens.
+> **Status: executed once** on Lima/Debian 13 aarch64 (34 passed, 0 failed,
+> 2 skipped, 2026-12-09 — see above and `openspec/changes/compiler-vm-deploy/tasks.md` §3.2).
+> Run this suite selectively, not as a per-change gate; amd64 evidence is
+> still open (task 3.2).
 ---
 
 ## Failure playbook
