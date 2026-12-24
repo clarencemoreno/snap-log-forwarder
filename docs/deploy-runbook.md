@@ -4,11 +4,21 @@ This is the operator procedure for the compiler-VM-only deploy path (OpenSpec
 change `compiler-vm-deploy`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
-**Honest status:** the deploy scripts have local harness coverage and a
-staging-only real-VM deployment/rollback drill recorded in the OpenSpec tasks.
-They have not been accepted as a production rollout to
-`portfolio-manager-rust`; the Cloud Shell wrapper is also pending its first
-live staging execution.
+**Status (updated 2026-12-24, `main` = `50a8a68`):** Phase 1
+preflight diagnostics is complete (PR #28, `cf3a9d7`). Phase 2
+staging provisioning was run but its evidence was not retained, so
+tasks 2.1–2.5 are unchecked pending evidence re-runs; the live
+staging deploy (2.6) has not run. Production has not been migrated.
+The Cloud Shell wrapper is the current deploy path; the direct
+`deploy.sh`/`install.sh` path below remains independently runnable.
+
+**Guardrails for all VM work:** `titan-compiler-vm` is the staging
+target only (builds run on the invoking host, Google Cloud Shell).
+Never create new VMs. All VM access is IAP-tunnel only
+(`gcloud compute start-iap-tunnel`); direct SSH is firewalled off.
+Provision only via reviewed scripts (`deploy/provision.sh`) — no
+ad-hoc `apt`/`rustup` on the box. Any VM use must end with the VM
+verified `TERMINATED`.
 
 ---
 
@@ -185,6 +195,20 @@ make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transpo
 make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
 
+### Preflight-only (non-mutating, Phase 1)
+
+```bash
+make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging PREFLIGHT_ONLY=1
+```
+
+Runs the remote runtime-contract checks (unit, EnvironmentFile,
+checkpoint, stop timeout) and exits without starting the VM, arming a
+timer, or changing anything. Requires an already-`RUNNING` VM and an
+owned reservation session; save the diagnostic output as evidence
+(task 2.4). Preflight-only and dry-run bypass the wrapper's
+reservation acquisition — ownership is operator discipline until
+2.5b/2.5d are fixed.
+
 ### Google Cloud Shell wrapper
 
 Cloud Shell can automate the same reviewed path without giving CI a VM
@@ -268,7 +292,15 @@ specific:
 | production | `snap-log-forwarder` | `/opt/snap` | `/etc/snap/env` | `titan-trader-diagnostics` |
 
 The staging values match `deploy/provision.sh`; production retains its
-separate service contract. If overriding `SERVICE_NAME`, `INSTALL_DIR`,
+separate service contract. **Actual production baseline (captured
+2026-12-23, `evidence/phase0.md`):** unit `snap-log-forwarder`,
+`ExecStart=/usr/local/bin/snap-log-forwarder`,
+`EnvironmentFiles=/etc/default/snap-log-forwarder`,
+`TimeoutStopUSec=45s`, checkpoint
+`/var/lib/snap-log-forwarder/checkpoints.json` — this differs from
+the wrapper's production defaults above (`/opt/snap`, `/etc/snap/env`),
+so production deploys must override `INSTALL_DIR`/`ENV_FILE` to match
+the live unit, or the preflight will (correctly) fail. If overriding `SERVICE_NAME`, `INSTALL_DIR`,
 `ENV_FILE`, or `GCL_LOG_NAME`, keep them consistent with the selected systemd
 unit and its EnvironmentFile. Before building, the wrapper checks the
 unit's `EnvironmentFiles` includes the selected file, along with `ExecStart`,

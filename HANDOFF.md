@@ -4,16 +4,26 @@ This document gives a new assistant enough project context to continue the
 remaining engineering and deployment work without relying on chat history.
 
 **Repository snapshot:** `origin/main` at
-`f5514b87a4e0f043b027486ef7e26d6a53bf4a2e` (merge of PR #23, "Clear expired
-staging VM termination schedule", 2026-12-21). Always fetch and check the
-current `main` and current PR heads before acting; several reviews in this
-project were invalidated by later pushes.
+`50a8a68` (merge of PR #30, "docs: reconcile Phase 2 OpenSpec tasks",
+2026-12-24). Always fetch and check the current `main` and current PR
+heads before acting; several reviews in this project were invalidated
+by later pushes.
 
-**State at this snapshot:** all PRs #1–#23 are merged; there are no open PRs
-(`gh pr list --state open` is empty). The repo has no GitHub Actions workflow
-or normal CI checks — treat author-reported test totals in PR comments as
-claims for that SHA, not as CI status. Run/check the current revision before
-relying on a number.
+**State at this snapshot:** PRs #1–#30 are merged; there are no open
+PRs. The repo has no GitHub Actions workflow or normal CI checks —
+treat author-reported test totals in PR comments as claims for that
+SHA, not as CI status. Run/check the current revision before relying
+on a number.
+
+**Current work:** the `provision-cloud-shell-runtime-contract`
+OpenSpec change. Phase 1 (preflight diagnostics) is complete
+(PR #28, `cf3a9d7`). Phase 2 staging provisioning was run but its
+evidence was not retained, so tasks 2.1–2.5 are unchecked pending
+evidence re-runs; the live staging deploy (2.6) has not run.
+Production has not been migrated. See
+`openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
+for the authoritative task list and
+`evidence/phase2.md` for the (session-record-only) Phase 2 notes.
 
 ## Mission and design intent
 
@@ -52,7 +62,14 @@ The compiler VM historically served as the amd64 builder and is also the
 staging runtime target. Cloud Shell now builds the selected merged SHA from a
 clean archive on an x86-64 Linux host, then deploys to the selected VM. Do not
 confuse the **build/orchestration host** with the **runtime target** when
-following older runbook text.
+following older runbook text. **Binding rule (Phase 2.0):** the builder is
+the invoking host (Google Cloud Shell); `titan-compiler-vm` is the staging
+target only. Never create new VMs. All VM access is IAP-tunnel only
+(`gcloud compute start-iap-tunnel`); direct SSH is firewalled off.
+Provision only via reviewed scripts (`deploy/provision.sh`) — no ad-hoc
+`apt`/`rustup` on the box. Any VM use must end with the VM verified
+`TERMINATED` (the 900s auto-stop timer is the backstop; `finish()` does
+not yet verify `TERMINATED` — task 2.5d).
 
 Defaults (PR #22, in both the `Makefile` and the wrapper):
 
@@ -156,49 +173,50 @@ production deployment or prove the Cloud Shell wrapper end to end.
 | #22 | `9565e15` | GCP project/zone defaults (`portfolio-manager-485109`, `us-central1-a`). |
 | #23 | `f5514b8` | Clear stale GCE termination schedule before starting staging VM. |
 | #3 | `d17465a` | Docs only: retain GCE metadata GET guidance. Its metadata fix was already merged via #10; no duplicate fix remains. |
+| #28 | `cf3a9d7` | Phase 1: preflight diagnostics / `--preflight-only` (non-mutating runtime-contract checks). |
+| #29 | `be52d9e` | `remote_run` ssh-failure fix (guarded exit-code capture + `FAKE_SSH_FAIL` regression test). |
+| #30 | `50a8a68` | Phase 2 OpenSpec reconciliation: single-host/IAP/shutdown rules, evidence/phase2.md, deploy SHA re-pinned to `be52d9e`. |
 
 ## Remaining work, in order
 
-1. **Run the Cloud Shell staging path end-to-end.** First provision the
-   staging VM if prerequisites are missing (`deploy/provision.sh` on the VM
-   with an explicit `GCL_PROJECT_ID`), then confirm the target map, staging
-   unit and `ExecStart`, SIGINT and timeout, install/lock directories,
-   IAP/OS Login and logging IAM, staging environment file, checkpoint/log
-   sink, and the evidence bucket. When the VM is already running and remote preflight is appropriate, run the non-mutating command (it does not start the VM):
-
-   ```bash
-   make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1
-   ```
-
-   A live staging trial should use only the staging target and isolated
-   configuration (or `make deploy-cloud-shell-staging-main`). Require: the
-   running `/proc/<MainPID>/exe` digest matches the manifest; a fresh staging
-   log arrives; checkpoint progress is visible; `.prev` matches the pre-deploy
-   digest; and a forced health failure exits nonzero, records
-   `rollback=restored`, restores the old digest, and resumes forwarding.
-   Investigate an unknown outcome before retrying. Save the Cloud Shell
-   evidence bundle and check off the unchecked validation items in
-   `openspec/changes/cloud-shell-deploy/tasks.md` with actual evidence.
-2. **Production stays gated.** Before any production rollout, complete the
-   Cloud Shell staging acceptance first; confirm amd64/target evidence and the
-   exact production config; validate actual IAP failure behavior, application
-   health beyond `systemctl is-active`, least-privilege lock/sudo access, and
-   rollback across distinct binaries. Obtain explicit user production approval.
-3. **Reconcile docs/OpenSpec.** `docs/deploy-runbook.md` still says the
-   integration suite is "not yet executed" (near the end of the file) while
-   `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 records the aarch64
-   run; its header still frames the runbook as compiler-VM-only. Update the
-   runbook and `design.md`/tasks so there is one clear current staging model
-   and suite status.
-4. **Close task 3.2.** Repeat the integration suite on an amd64 target, or
-   record an explicit operator decision to accept the aarch64 evidence.
-5. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in the
-   compiler deployment change) is explicitly optional/deferred. Do not make
-   the opt-in Debian integration suite a per-change test; run it selectively on
-   its dedicated Debian VM. The other OpenSpec changes
-   (`gcl-e2e-log-push-simulation`, `typed-error-classification`) still have
-   open tasks — check `openspec validate <change> --strict --no-interactive`
-   before touching them; they are not deploy-path blockers.
+1. **Phase 2 evidence re-runs.** Tasks 2.1–2.5 were run but their
+   output was not retained, so they are unchecked. Re-run each inside
+   an owned reservation session and save sanitized output or GCS
+   bundle paths under
+   `openspec/changes/provision-cloud-shell-runtime-contract/evidence/`.
+   Capture the 0.3a post-provisioning baseline first (0.3 itself was
+   missed before provisioning — exception recorded in tasks.md).
+   Then fix 2.5b (already-`RUNNING` gap: live wrapper dies at
+   `cloud-shell-deploy.sh:336-338` before arming the timer) and 2.5d
+   (`finish()` must verify `TERMINATED`), with tests.
+2. **Run the Cloud Shell staging path end-to-end (2.6).** Live staging
+   trial only, staging target and isolated configuration. Require: the
+   running `/proc/<MainPID>/exe` digest matches the manifest; a fresh
+   staging log arrives; checkpoint progress is visible; `.prev`
+   matches the pre-deploy digest; and a forced health failure exits
+   nonzero, records `rollback=restored`, restores the old digest, and
+   resumes forwarding. Investigate an unknown outcome before
+   retrying. Save the Cloud Shell evidence bundle and check off the
+   unchecked validation items with actual evidence.
+3. **Production stays gated.** Before any production rollout, complete
+   the Cloud Shell staging acceptance first; confirm amd64/target
+   evidence and the exact production config (actual baseline:
+   `/usr/local/bin`, `/etc/default/snap-log-forwarder`,
+   `TimeoutStopUSec=45s` — see `evidence/phase0.md`); validate actual
+   IAP failure behavior, application health beyond `systemctl
+   is-active`, least-privilege lock/sudo access, and rollback across
+   distinct binaries. Obtain explicit user production approval.
+4. **Close task 3.2.** Repeat the integration suite on an amd64
+   target, or record an explicit operator decision to accept the
+   aarch64 evidence.
+5. **Deferred work:** compiler-VM nightly prebuild timer (task 2.1 in
+   the compiler deployment change) is explicitly optional/deferred. Do
+   not make the opt-in Debian integration suite a per-change test; run
+   it selectively on its dedicated Debian VM. The other OpenSpec
+   changes (`gcl-e2e-log-push-simulation`, `typed-error-classification`)
+   still have open tasks — check
+   `openspec validate <change> --strict --no-interactive` before
+   touching them; they are not deploy-path blockers.
 
 ## Relevant file map
 
@@ -238,16 +256,19 @@ production deployment or prove the Cloud Shell wrapper end to end.
 ### Specs and operations docs
 
 - `docs/deploy-runbook.md` — operator procedure, dry-run/live/acceptance and
-  failure playbook; still needs the reconciliation noted above.
+  failure playbook; refreshed 2026-12-24 (status, preflight-only,
+  production baseline).
+- `openspec/changes/provision-cloud-shell-runtime-contract/{proposal.md,design.md,tasks.md,evidence/}` — current deploy-path work; tasks.md is authoritative.
 - `openspec/changes/compiler-vm-deploy/{proposal.md,design.md,tasks.md}` and
   `.../specs/deployment-workflow/spec.md` — deployment decision, requirements,
   and evidence/tasks.
-- `openspec/changes/cloud-shell-deploy/{proposal.md,tasks.md,specs/...}` —
-  Cloud Shell design and incomplete live-validation tasks.
+- `openspec/changes/cloud-shell-deploy/{proposal.md,tasks.md,specs/...}` — Cloud
+  Shell design and incomplete live-validation tasks.
 - `openspec/changes/gcl-e2e-log-push-simulation/` — original GCL behavior and
   simulation requirements.
 - `README.md` — product config, delivery semantics, run/test commands.
-- `docs/archive/requirements.md` and top-level `tasks.md` are legacy context;
+- `docs/archive/requirements.md` and
+  `docs/archive/tasks-initial-implementation.md` are legacy context;
   prefer current OpenSpec files for active deployment requirements.
 
 ## Commands and guardrails for the successor
@@ -274,3 +295,9 @@ Use `make deploy-cloud-shell ... DRY_RUN_ONLY=1` before any live staging call.
 The provenance guard rejects unmerged SHAs. A PR head is not a deployable
 artifact SHA until merged. Preserve evidence, but never place secrets in this
 handoff or a PR.
+
+Reviews: Muse high, always in the background
+(`hermes chat -q ... -m glimmer_1_5 --provider custom:muse-inference
+--reasoning high -Q`, `terminal(background=true, notify=true)`, log to
+`/tmp/muse-review-<pr>.log`). Never merge before review findings are
+addressed. `delegate_task` cannot pin a model/reasoning per child.
