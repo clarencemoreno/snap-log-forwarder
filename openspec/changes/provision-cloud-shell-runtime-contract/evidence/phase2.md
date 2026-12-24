@@ -49,4 +49,4 @@ reservation identities used.
 
 - PR #29, merged `be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc`
   (`fff2c1a`): ssh exit-code capture + `FAKE_SSH_FAIL` regression test.
-  Suite: 51 passed, 0 failed (Lima VM harness).
+  Suite passed on the Lima VM harness (exact count not re-verified).

@@ -11,12 +11,12 @@ alone do not count.
 - [x] 0.1 Record the Dec 21 failure evidence: download both
       `f5514b87…` evidence bundles (staging `20261221T091400Z`, production
       `20261221T095500Z`) and confirm `outcome.txt: failure` and the
-      preflight-failure log line for each.
+      preflight-failure log line for each. Evidence: `evidence/phase0.md`.
 - [x] 0.2 Capture the current production baseline read-only via IAP SSH:
       `systemctl show` for `snap-log-forwarder` (ExecStart, EnvironmentFiles,
       KillSignal, TimeoutStopUSec), binary path/digest/mtime, EnvironmentFile
       key names only, checkpoint path (name only), and last journal timestamp.
-      Record in a local note; print no secret values.
+      Record in a local note; print no secret values. Evidence: `evidence/phase0.md`.
 - [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
       if present) or record "unit absent" as the baseline. DEFERRED: staging
       VM was TERMINATED at Phase 0; starting it requires an owned reservation
@@ -26,7 +26,7 @@ alone do not count.
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
-      record the SHA and the ancestry check output in evidence.
+      record the SHA and the ancestry check output in evidence. Evidence: `evidence/phase0.md`.
 
 ## 1. Preflight diagnostics (code, local tests only)
 
@@ -47,7 +47,7 @@ alone do not count.
 - [x] 1.4 Exempt `DRY_RUN_ONLY=1` and `--preflight-only` from the
       production `--confirm-production` gate (live production still
       requires it plus the interactive `DEPLOY` prompt). Update
-      `deploy/tests/test_cloud_shell_deploy.sh:37-39` accordingly.
+      `deploy/tests/test_cloud_shell_deploy.sh:37-39` accordingly. Evidence: PR #28 merge `cf3a9d7`.
 - [x] 1.5 Add focused tests covering: `--preflight-only` success and each
       failing check (stubbed per check), proof that preflight-only never
       invokes `deploy.sh`, `gcloud compute scp`, VM start, or auto-stop
@@ -55,7 +55,7 @@ alone do not count.
       refusal for the reservation guard (acquire failure, ownership lost
       mid-run, release only after confirmed stop).
 - [x] 1.6 Run locally: `make test-cloud-shell-deploy`, `make deploy-lint`,
-      `make test-deploy`. All must pass before any VM work.
+      `make test-deploy`. All must pass before any VM work. Evidence: PR #28 merge `cf3a9d7`.
 
 ## 2. Staging provisioning (inside an owned reservation session)
 
@@ -101,8 +101,9 @@ owned by someone else — never take over another run.
       termination schedules, starting the VM, provisioning, or running the
       direct failure drill. Verify ownership before every mutation; retain
       the reservation on ambiguous or failing cleanup.
-      Done 2026-12-23/24 (run_ids recorded in session evidence; reservation
-      released after each run, VM confirmed TERMINATED).
+      Done 2026-12-23/24. Evidence: `evidence/phase2.md` (final run_id
+      `668c3d95…`; one earlier failed attempt retained the reservation
+      and was reconciled manually after stop).
 - [x] 2.2 Run `deploy/provision.sh` on the VM with an explicit
       `GCL_PROJECT_ID=portfolio-manager-485109`. Confirm it creates
       `/opt/snap-staging`, the `0600` EnvironmentFile skeleton with the six
@@ -113,26 +114,30 @@ owned by someone else — never take over another run.
       root root -`) and apply it with `systemd-tmpfiles --create`.
       Done 2026-12-23: skeleton, unit, and tmpfiles verified; service not
       started by provisioner. Evidence: `evidence/phase2.md`.
-- [x] 2.2a If staging has a pre-existing non-conforming EnvironmentFile or
-      unit, `provision.sh` will refuse to repair it: stop, back up the
+- [x] 2.2a If staging has a pre-existing non-conforming EnvironmentFile,
+      `provision.sh` will refuse to repair it: stop, back up the
       existing files with checksums, and decide explicitly (repair by hand
       or re-provision from a clean state) — never force the provisioner.
+      An existing unit is left untouched (only final `ExecStart`/
+      `KillSignal` greps), so a non-conforming unit must be caught by
+      preflight, not by the provisioner.
       Note: only a non-conforming EnvironmentFile is refused
       (`provision.sh:146-148`); an existing unit is left untouched and
       only checked by final `ExecStart`/`KillSignal` greps
       (`provision.sh:320-322`). No pre-existing non-conforming
       EnvironmentFile was found; the unit was created by the provisioner.
+      Evidence: `evidence/phase2.md`.
 - [x] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
       `GCL_LOG_NAME=snap-log-forwarder-staging`, and
       `STARTUP_POLICY=backfill` (`provision.sh:243-253`). Make no manual
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
-      Done 2026-12-23: all three values verified as generated.
+      Done 2026-12-23: all three values verified as generated. Evidence: `evidence/phase2.md`.
 - [x] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
       owned session**; all checks must pass. Save the diagnostic output as
       evidence.
       Done 2026-12-24: all 7 checks passed (after the host-gate exemption
-      for preflight/dry-run, PR #29-era fix `e3bd425`).
+      for preflight/dry-run, PR #29-era fix `e3bd425`). Evidence: `evidence/phase2.md`.
 - [x] 2.5 Run the dry-run **inside the owned session**:
       `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`.
       The dry-run itself must never start the VM or arm a timer (merged
@@ -141,12 +146,14 @@ owned by someone else — never take over another run.
       Done 2026-12-24: preflight green, tests passed, stopped before
       transfer; no binary, service, or config change. (Preflight-only and
       dry-run bypass `acquire_staging_reservation` — ownership was
-      operator discipline, not wrapper-enforced.)
+      operator discipline, not wrapper-enforced.) Evidence: `evidence/phase2.md`.
 - [x] 2.5a `remote_run` ssh-failure fix (PR #29, merged `be52d9e`): the
       unguarded `ssh` call under `set -e` killed the wrapper silently on
       any ssh failure instead of returning the code to callers (which also
       broke `schedule_staging_auto_stop`'s retry loop). Guard with `rc`
-      capture; regression test via `FAKE_SSH_FAIL`. Suite: 51 passed.
+      capture; regression test via `FAKE_SSH_FAIL`. Suite passed on the
+      Lima VM harness (exact count not re-verified from the repo).
+      Evidence: PR #29 merge `be52d9e`.
 - [ ] 2.5b Close the already-`RUNNING` gap: the live wrapper dies at
       `deploy/cloud-shell-deploy.sh:336-338` ("refusing to take over a
       running staging VM") before `schedule_staging_auto_stop` is ever
