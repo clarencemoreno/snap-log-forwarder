@@ -223,17 +223,25 @@ finish() {
 }
 trap finish EXIT
 
-[ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
-[ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
-
-# Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
-if [ -x "$HOME/.cargo/bin/cargo" ]; then
-  export PATH="$HOME/.cargo/bin:$PATH"
+# Live deploys build an amd64 artifact and must run on Linux/x86_64.
+# --preflight-only and --dry-run-only build nothing and mutate nothing
+# (they exit before the build step), so they may run on any host with
+# gcloud, ssh, and python3 — e.g. a developer Mac.
+if [ "$PREFLIGHT_ONLY" = 0 ] && [ "$DRY_RUN_ONLY" = 0 ]; then
+  [ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
+  [ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
+  # Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
+  if [ -x "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  fi
+  for command in git cargo rustc gcloud file sha256sum tar mktemp; do
+    command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+  done
+else
+  for command in git gcloud python3 mktemp ssh scp; do
+    command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+  done
 fi
-
-for command in git cargo rustc gcloud file sha256sum tar mktemp; do
-  command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
-done
 
 git -C "$REPO_DIR" fetch -q origin
 git -C "$REPO_DIR" cat-file -e "${DEPLOY_SHA}^{commit}" 2>/dev/null \
@@ -288,11 +296,11 @@ remote_run() {
   local ssh_user
   ssh_user="${SNAP_SSH_USER:-}"
   [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "SNAP_SSH_USER is required for IAP transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  rc=0
   ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=accept-new \
     -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
-    -p "$port" "$ssh_user@127.0.0.1" "$1"
-  rc=$?
+    -p "$port" "$ssh_user@127.0.0.1" "$1" || rc=$?
   kill "$tunnel_pid" 2>/dev/null || true
   wait "$tunnel_pid" 2>/dev/null || true
   return "$rc"

@@ -5,18 +5,20 @@ staging acceptance gates production migration.
 
 ## 0. Evidence and baseline (read-only)
 
-- [ ] 0.1 Record the Dec 21 failure evidence: download both
+- [x] 0.1 Record the Dec 21 failure evidence: download both
       `f5514b87…` evidence bundles (staging `20261221T091400Z`, production
       `20261221T095500Z`) and confirm `outcome.txt: failure` and the
       preflight-failure log line for each.
-- [ ] 0.2 Capture the current production baseline read-only via IAP SSH:
+- [x] 0.2 Capture the current production baseline read-only via IAP SSH:
       `systemctl show` for `snap-log-forwarder` (ExecStart, EnvironmentFiles,
       KillSignal, TimeoutStopUSec), binary path/digest/mtime, EnvironmentFile
       key names only, checkpoint path (name only), and last journal timestamp.
       Record in a local note; print no secret values.
 - [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
-      if present) or record "unit absent" as the baseline.
-- [ ] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
+      if present) or record "unit absent" as the baseline. DEFERRED: staging
+      VM was TERMINATED at Phase 0; starting it requires an owned reservation
+      session (Phase 2). Tasks 2.2/2.4 do not capture this baseline.
+- [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
       record the SHA and the ancestry check output in evidence.

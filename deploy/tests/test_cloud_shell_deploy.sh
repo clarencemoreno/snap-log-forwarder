@@ -76,6 +76,10 @@ cat >"$STUB/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -e
 printf '%s\n' "$*" >> "$TEST_ROOT/ssh-calls"
+if [ "${FAKE_SSH_FAIL:-0}" = 1 ]; then
+  echo "ssh: connect to host 127.0.0.1: Connection reset by peer" >&2
+  exit 255
+fi
 case "$*" in
   *snap-preflight-collector*)
     if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
@@ -164,6 +168,13 @@ check_failure "remote preflight failed" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
   SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
 
+# An ssh failure inside remote_run must return to the caller (which dies
+# with "remote preflight failed"), not kill the script silently via set -e.
+check_failure "remote preflight failed" \
+  "ssh failure in remote_run returns to caller instead of silent set -e exit" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_SSH_FAIL=1 \
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+
 PATH="$STUB:$PATH" \
 TEST_ROOT="$TEST_ROOT" \
 SNAP_DEPLOY_EVIDENCE_BUCKET="" \
@@ -194,6 +205,27 @@ grep -Fq "preflight: PASS install_dir" "$TEST_ROOT/preflight-only.out"
 [ ! -s "$TEST_ROOT/cargo-calls" ]
 PASS=$((PASS + 1))
 echo "ok preflight-only passes without build, transfer, or VM lifecycle"
+
+# Host gates: live deploys require Linux/x86_64 (amd64 artifact), but
+# --preflight-only and --dry-run-only build nothing, so they may run on
+# an arm64 host. Stub uname to Linux/aarch64 and prove both directions.
+ARM64_STUB="$TEST_ROOT/arm64-bin"
+mkdir -p "$ARM64_STUB"
+cat >"$ARM64_STUB/uname" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac
+EOF
+chmod +x "$ARM64_STUB/uname"
+check_failure "Cloud Shell deployment requires x86_64" \
+  "live deploy still requires x86_64 on an arm64 host" \
+  env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging
+env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+  >"$TEST_ROOT/preflight-arm64.out" 2>&1 || { cat "$TEST_ROOT/preflight-arm64.out"; exit 1; }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-arm64.out"
+PASS=$((PASS + 1))
+echo "ok preflight-only runs on an arm64 host"
 
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "preflight-only: FAILED" \
