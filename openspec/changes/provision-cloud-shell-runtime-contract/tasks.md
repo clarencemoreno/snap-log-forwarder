@@ -17,7 +17,9 @@ staging acceptance gates production migration.
 - [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
       if present) or record "unit absent" as the baseline. DEFERRED: staging
       VM was TERMINATED at Phase 0; starting it requires an owned reservation
-      session (Phase 2). Tasks 2.2/2.4 do not capture this baseline.
+      session (Phase 2). Capture this baseline inside the Phase 2 session,
+      before provisioning (task 2.2). Tasks 2.2/2.4 do not capture this
+      baseline.
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
@@ -59,11 +61,37 @@ shared compiler-VM reservation (`COMPILER_VM_RESERVATION_HELPER`, Titan-Infra
 `compiler_vm_reservation.py`, PR #25). Refuse `RUNNING`/`STOPPING` VMs
 owned by someone else — never take over another run.
 
-- [ ] 2.1 Acquire the reservation (atomic GCS create) before clearing any
+### 2.0 Single-host and access rules (binding for all Phase 2 work)
+
+- **One host only: `titan-compiler-vm`.** It is both the build host and
+  the staging target. Never create a new VM (no throwaway builder VMs);
+  a VM created outside the wrapper has no auto-stop timer and no
+  `finish()` trap, so it runs until manually stopped.
+- **IAP tunnel only.** All VM access is via `gcloud compute start-iap-tunnel`
+  / `--tunnel-through-iap`. Direct SSH is firewalled off (only
+  `35.235.240.0/20`, IAP, may connect); do not attempt it.
+- **No provisioning via command line.** Provisioning only via reviewed
+  scripts (`deploy/provision.sh`). Ad-hoc `apt`/`rustup` installs on the
+  box are prohibited; a missing tool is a blocker to surface, not a
+  CLI fix.
+- **Shutdown guarantee.** Any use of `titan-compiler-vm` must arm the
+  auto-stop timer (`schedule_staging_auto_stop`, default 900s) before
+  work begins and stop the VM on exit, then verify `TERMINATED`. The
+  timer is the backstop if the wrapper's `finish()` trap cannot stop
+  the VM (see 2.5b).
+- **Startup script (evaluate).** Pre-installing the Rust toolchain and
+  required packages via a `titan-compiler-vm` startup script would make
+  the VM self-sufficient on start and remove the rustup install from
+  `provision.sh`. Evaluate and, if adopted, record the script and its
+  verification in evidence.
+
+- [x] 2.1 Acquire the reservation (atomic GCS create) before clearing any
       termination schedules, starting the VM, provisioning, or running the
       direct failure drill. Verify ownership before every mutation; retain
       the reservation on ambiguous or failing cleanup.
-- [ ] 2.2 Run `deploy/provision.sh` on the VM with an explicit
+      Done 2026-12-23/24 (run_ids recorded in session evidence; reservation
+      released after each run, VM confirmed TERMINATED).
+- [x] 2.2 Run `deploy/provision.sh` on the VM with an explicit
       `GCL_PROJECT_ID=portfolio-manager-485109`. Confirm it creates
       `/opt/snap-staging`, the `0600` EnvironmentFile skeleton with the six
       canonical keys, and the staging unit — and does not start the service.
@@ -71,27 +99,49 @@ owned by someone else — never take over another run.
       `cargo` is missing (`provision.sh:151-162`), and must provision
       `/etc/tmpfiles.d/snap-deploy.conf` (`d /run/lock/snap-deploy 0755
       root root -`) and apply it with `systemd-tmpfiles --create`.
-- [ ] 2.2a If staging has a pre-existing non-conforming EnvironmentFile or
+      Done 2026-12-23: skeleton, unit, and tmpfiles verified; service not
+      started by provisioner.
+- [x] 2.2a If staging has a pre-existing non-conforming EnvironmentFile or
       unit, `provision.sh` will refuse to repair it: stop, back up the
       existing files with checksums, and decide explicitly (repair by hand
       or re-provision from a clean state) — never force the provisioner.
-- [ ] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
+      No pre-existing non-conforming files were found; provisioner ran
+      clean.
+- [x] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
       `GCL_LOG_NAME=snap-log-forwarder-staging`, and
       `STARTUP_POLICY=backfill` (`provision.sh:200-210`). Make no manual
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
-- [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
+      Done 2026-12-23: all three values verified as generated.
+- [x] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
       owned session**; all checks must pass. Save the diagnostic output as
       evidence.
-- [ ] 2.5 Run the dry-run **inside the owned session**:
+      Done 2026-12-24: all 7 checks passed (after the host-gate exemption
+      for preflight/dry-run, PR #29-era fix `e3bd425`).
+- [x] 2.5 Run the dry-run **inside the owned session**:
       `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`.
       The dry-run itself must never start the VM or arm a timer (merged
       PR #25 behavior: it requires an already-running VM). Confirm no
       binary, service, or config change.
+      Done 2026-12-24: preflight green, tests 8+14+6+16, manifest
+      `f0cda962…`, stopped before transfer; no mutation.
+- [x] 2.5a `remote_run` ssh-failure fix (PR #29, merged `be52d9e`): the
+      unguarded `ssh` call under `set -e` killed the wrapper silently on
+      any ssh failure instead of returning the code to callers (which also
+      broke `schedule_staging_auto_stop`'s retry loop). Guard with `rc`
+      capture; regression test via `FAKE_SSH_FAIL`. Suite: 51 passed.
+- [ ] 2.5b Close the `finish()` already-RUNNING gap: if the VM is already
+      `RUNNING` when the wrapper starts, `VM_STARTED_BY_WRAPPER` stays 0
+      and `finish()` will not stop it — the in-VM auto-stop timer is the
+      only backstop. Verify the timer is armed in this case, or fix
+      `finish()` to stop the VM when it armed the timer. Add a test.
+- [ ] 2.5c Evaluate the `titan-compiler-vm` startup script (see 2.0):
+      pre-install toolchain/packages on start; if adopted, verify a cold
+      start yields a build-ready VM without CLI provisioning.
 - [ ] 2.6 Stop the VM and confirm `TERMINATED` with no termination
       schedule, then release the reservation. Only then run the live
       staging deploy, which acquires its own reservation:
-      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging`.
+      `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging`.
       Require all six wrapper steps, `/proc/<MainPID>/exe` digest matching
       the manifest, and checkpoint meta that changed between the pre-deploy
       capture (task 1.1) and the post-deploy verification.
