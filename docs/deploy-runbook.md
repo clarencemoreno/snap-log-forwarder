@@ -18,8 +18,11 @@ target only (builds run on the invoking host, Google Cloud Shell).
 Never create new VMs. All VM access is IAP-tunnel only
 (`gcloud compute start-iap-tunnel`); direct SSH is firewalled off.
 Provision only via reviewed scripts (`deploy/provision.sh`) — no
-ad-hoc `apt`/`rustup` on the box. Any VM use must end with the VM
-verified `TERMINATED`.
+ad-hoc `apt`/`rustup` on the box. **Staging only:** any use of
+`titan-compiler-vm` must end with the VM verified `TERMINATED`.
+Production (`portfolio-manager-rust`) is the opposite: its service
+must remain running after deployment — never stop it as part of a
+deploy.
 
 ---
 

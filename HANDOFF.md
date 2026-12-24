@@ -68,9 +68,11 @@ the invoking host (Google Cloud Shell); `titan-compiler-vm` is the staging
 target only. Never create new VMs. All VM access is IAP-tunnel only
 (`gcloud compute start-iap-tunnel`); direct SSH is firewalled off.
 Provision only via reviewed scripts (`deploy/provision.sh`) — no ad-hoc
-`apt`/`rustup` on the box. Any VM use must end with the VM verified
-`TERMINATED` (the 900s auto-stop timer is the backstop; `finish()` does
-not yet verify `TERMINATED` — task 2.5d).
+`apt`/`rustup` on the box. Any use of `titan-compiler-vm` (staging
+only) must end with the VM verified `TERMINATED` (the 900s auto-stop
+timer is the backstop; `finish()` does not yet verify `TERMINATED` —
+task 2.5d). Production (`portfolio-manager-rust`) must remain running
+after deployment — never stop it as part of a deploy.
 
 Defaults (PR #22, in both the `Makefile` and the wrapper):
 
