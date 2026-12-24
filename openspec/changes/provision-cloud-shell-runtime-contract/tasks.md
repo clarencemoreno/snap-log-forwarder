@@ -1,27 +1,37 @@
 # Tasks: Provision the Cloud Shell Runtime Contract
 
 All tasks are unchecked until done with evidence. Do not skip phases:
-staging acceptance gates production migration.
+staging acceptance gates production migration. A task may only be
+checked off with an evidence artifact (file under `evidence/` or a
+GCS evidence bundle path) recorded in its note — session assertions
+alone do not count.
 
 ## 0. Evidence and baseline (read-only)
 
 - [x] 0.1 Record the Dec 21 failure evidence: download both
       `f5514b87…` evidence bundles (staging `20261221T091400Z`, production
       `20261221T095500Z`) and confirm `outcome.txt: failure` and the
-      preflight-failure log line for each.
+      preflight-failure log line for each. Evidence: `evidence/phase0.md`.
 - [x] 0.2 Capture the current production baseline read-only via IAP SSH:
       `systemctl show` for `snap-log-forwarder` (ExecStart, EnvironmentFiles,
       KillSignal, TimeoutStopUSec), binary path/digest/mtime, EnvironmentFile
       key names only, checkpoint path (name only), and last journal timestamp.
-      Record in a local note; print no secret values.
+      Record in a local note; print no secret values. Evidence: `evidence/phase0.md`.
 - [ ] 0.3 Capture the same baseline for staging (`snap-log-forwarder-staging`
-      if present) or record "unit absent" as the baseline. DEFERRED: staging
-      VM was TERMINATED at Phase 0; starting it requires an owned reservation
-      session (Phase 2). Tasks 2.2/2.4 do not capture this baseline.
+      if present) or record "unit absent" as the baseline. **MISSED
+      PREREQUISITE — exception recorded.** Provisioning (2.2) was
+      completed before this baseline was captured, so a capture now
+      would describe the provisioned state, not the original baseline.
+      The provisioned state is recorded in `evidence/phase2.md`. Do not
+      claim a pre-provisioning baseline exists. Recovery is task 0.3a.
+- [ ] 0.3a Recovery for missed 0.3: before 2.6, capture the current
+      staging state (unit, EnvironmentFile keys, checkpoint path) and
+      record it explicitly as a **post-provisioning** baseline in
+      `evidence/phase2.md`. This does not retroactively satisfy 0.3.
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
-      record the SHA and the ancestry check output in evidence.
+      record the SHA and the ancestry check output in evidence. Evidence: `evidence/phase0.md`.
 
 ## 1. Preflight diagnostics (code, local tests only)
 
@@ -42,7 +52,7 @@ staging acceptance gates production migration.
 - [x] 1.4 Exempt `DRY_RUN_ONLY=1` and `--preflight-only` from the
       production `--confirm-production` gate (live production still
       requires it plus the interactive `DEPLOY` prompt). Update
-      `deploy/tests/test_cloud_shell_deploy.sh:37-39` accordingly.
+      `deploy/tests/test_cloud_shell_deploy.sh:37-39` accordingly. Evidence: PR #28 merge `cf3a9d7`.
 - [x] 1.5 Add focused tests covering: `--preflight-only` success and each
       failing check (stubbed per check), proof that preflight-only never
       invokes `deploy.sh`, `gcloud compute scp`, VM start, or auto-stop
@@ -50,7 +60,7 @@ staging acceptance gates production migration.
       refusal for the reservation guard (acquire failure, ownership lost
       mid-run, release only after confirmed stop).
 - [x] 1.6 Run locally: `make test-cloud-shell-deploy`, `make deploy-lint`,
-      `make test-deploy`. All must pass before any VM work.
+      `make test-deploy`. All must pass before any VM work. Evidence: PR #28 merge `cf3a9d7`.
 
 ## 2. Staging provisioning (inside an owned reservation session)
 
@@ -59,39 +69,134 @@ shared compiler-VM reservation (`COMPILER_VM_RESERVATION_HELPER`, Titan-Infra
 `compiler_vm_reservation.py`, PR #25). Refuse `RUNNING`/`STOPPING` VMs
 owned by someone else — never take over another run.
 
+### 2.0 Single-host and access rules (binding for all Phase 2 work)
+
+- **Single host only.** The builder is the invoking host (Google Cloud
+  Shell — `deploy/cloud-shell-deploy.sh` builds on the invoking host,
+  lines 492–498). The staging target is `titan-compiler-vm` only.
+  Never create a new VM (no throwaway builder VMs): a VM created
+  outside the wrapper has no auto-stop timer and no `finish()` trap,
+  so it runs until manually stopped. Running the wrapper *on*
+  `titan-compiler-vm` is not a supported flow — the live path refuses
+  an already-`RUNNING` target (lines 336–338).
+- **IAP tunnel only.** All VM access is via `gcloud compute
+  start-iap-tunnel` (production code; `--tunnel-through-iap` appears
+  only in test stubs). Direct SSH is firewalled off (only
+  `35.235.240.0/20`, IAP, may connect); do not attempt it. The wrapper
+  forces `SSH_TRANSPORT=gcp_iap` for `deploy.sh`, but `deploy.sh`
+  defaults to plain SSH — the 2.8 drill, which runs `deploy.sh`
+  directly, must set `SSH_TRANSPORT=gcp_iap` explicitly.
+- **No provisioning via command line.** Provisioning only via reviewed
+  scripts (`deploy/provision.sh`). Ad-hoc `apt`/`rustup` installs on the
+  box are prohibited; a missing tool is a blocker to surface, not a
+  CLI fix.
+- **Shutdown guarantee (current state, not yet fully enforced).** Only
+  the live staging path arms the auto-stop timer
+  (`schedule_staging_auto_stop`, default 900s, after starting the VM).
+  `finish()` stops the VM only when the wrapper started it
+  (`VM_STARTED_BY_WRAPPER=1`) and only checks the `gcloud stop` exit
+  code — it does not verify `TERMINATED`. Preflight-only and dry-run
+  arm nothing and require an already-`RUNNING` VM started outside the
+  wrapper; direct `provision.sh` runs have no wrapper at all. Closing
+  these gaps is tasks 2.5b/2.5d. Until then, every manual VM start
+  must be paired with a manual stop and `TERMINATED` verification.
+- **Startup script (evaluate).** Pre-installing the Rust toolchain and
+  required packages via a `titan-compiler-vm` startup script would make
+  the VM self-sufficient on start and remove the rustup install from
+  `provision.sh`. Evaluate and, if adopted, record the script and its
+  verification in evidence.
+
 - [ ] 2.1 Acquire the reservation (atomic GCS create) before clearing any
       termination schedules, starting the VM, provisioning, or running the
       direct failure drill. Verify ownership before every mutation; retain
       the reservation on ambiguous or failing cleanup.
+      Run 2026-12-23/24 (final run_id `668c3d95…`; one earlier failed
+      attempt retained the reservation and was reconciled manually after
+      stop). **Unchecked:** no retained command output or artifact paths
+      — `evidence/phase2.md` is a session record only. Re-run and save
+      evidence before checking off.
 - [ ] 2.2 Run `deploy/provision.sh` on the VM with an explicit
       `GCL_PROJECT_ID=portfolio-manager-485109`. Confirm it creates
       `/opt/snap-staging`, the `0600` EnvironmentFile skeleton with the six
       canonical keys, and the staging unit — and does not start the service.
       Note: `provision.sh` installs the Rust toolchain via rustup only if
-      `cargo` is missing (`provision.sh:151-162`), and must provision
+      `cargo` is missing (`provision.sh:152-163`), and must provision
       `/etc/tmpfiles.d/snap-deploy.conf` (`d /run/lock/snap-deploy 0755
       root root -`) and apply it with `systemd-tmpfiles --create`.
-- [ ] 2.2a If staging has a pre-existing non-conforming EnvironmentFile or
-      unit, `provision.sh` will refuse to repair it: stop, back up the
+      Run 2026-12-23: skeleton, unit, and tmpfiles verified; service not
+      started by provisioner. **Unchecked:** no retained command output
+      or artifact paths — `evidence/phase2.md` is a session record only.
+      Re-run and save evidence before checking off.
+- [ ] 2.2a If staging has a pre-existing non-conforming EnvironmentFile,
+      `provision.sh` will refuse to repair it: stop, back up the
       existing files with checksums, and decide explicitly (repair by hand
       or re-provision from a clean state) — never force the provisioner.
+      An existing unit is left untouched (only final `ExecStart`/
+      `KillSignal` greps), so a non-conforming unit must be caught by
+      preflight, not by the provisioner.
+      Note: only a non-conforming EnvironmentFile is refused
+      (`provision.sh:146-148`); an existing unit is left untouched and
+      only checked by final `ExecStart`/`KillSignal` greps
+      (`provision.sh:320-322`). No pre-existing non-conforming
+      EnvironmentFile was found; the unit was created by the provisioner.
+      **Unchecked:** no retained command output or artifact paths —
+      `evidence/phase2.md` is a session record only. Re-run and save
+      evidence before checking off.
 - [ ] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
       `GCL_LOG_NAME=snap-log-forwarder-staging`, and
-      `STARTUP_POLICY=backfill` (`provision.sh:200-210`). Make no manual
+      `STARTUP_POLICY=backfill` (`provision.sh:243-253`). Make no manual
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
+      Run 2026-12-23: all three values verified as generated.
+      **Unchecked:** no retained command output or artifact paths —
+      `evidence/phase2.md` is a session record only. Re-run and save
+      evidence before checking off.
 - [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
       owned session**; all checks must pass. Save the diagnostic output as
       evidence.
+      Run 2026-12-24: all 7 checks passed (after the host-gate exemption
+      for preflight/dry-run, PR #29-era fix `e3bd425`). **Unchecked:**
+      the diagnostic output was not retained as a repo artifact — only
+      this session record exists. Re-run and save the output to
+      `evidence/` before checking off.
 - [ ] 2.5 Run the dry-run **inside the owned session**:
-      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging DRY_RUN_ONLY=1`.
+      `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging DRY_RUN_ONLY=1`.
       The dry-run itself must never start the VM or arm a timer (merged
       PR #25 behavior: it requires an already-running VM). Confirm no
       binary, service, or config change.
+      Run 2026-12-24: preflight green, tests passed, stopped before
+      transfer; no binary, service, or config change. (Preflight-only and
+      dry-run bypass `acquire_staging_reservation` — ownership was
+      operator discipline, not wrapper-enforced.) **Unchecked:** no
+      retained command output or artifact paths — `evidence/phase2.md`
+      is a session record only. Re-run and save evidence before
+      checking off.
+- [x] 2.5a `remote_run` ssh-failure fix (PR #29, merged `be52d9e`): the
+      unguarded `ssh` call under `set -e` killed the wrapper silently on
+      any ssh failure instead of returning the code to callers (which also
+      broke `schedule_staging_auto_stop`'s retry loop). Guard with `rc`
+      capture; regression test via `FAKE_SSH_FAIL`. Suite passed on the
+      Lima VM harness (exact count not re-verified from the repo).
+      Evidence: PR #29 merge `be52d9e`.
+- [ ] 2.5b Close the already-`RUNNING` gap: the live wrapper dies at
+      `deploy/cloud-shell-deploy.sh:336-338` ("refusing to take over a
+      running staging VM") before `schedule_staging_auto_stop` is ever
+      called, so no timer is armed in that case. Decide and implement:
+      require `TERMINATED` before a live deploy (operator stops first),
+      or arm the timer on the `RUNNING` path. Add a test either way.
+- [ ] 2.5c Evaluate the `titan-compiler-vm` startup script (see 2.0):
+      pre-install toolchain/packages on start; if adopted, verify a cold
+      start yields a build-ready VM without CLI provisioning. The startup
+      script must guarantee `cargo` presence, since `provision.sh`'s
+      rustup install is conditional on `cargo` being missing.
+- [ ] 2.5d Add `TERMINATED` verification to `finish()`: after a
+      successful `gcloud compute instances stop`, poll `describe` until
+      status is `TERMINATED` (bounded timeout) before releasing the
+      reservation; retain the reservation on timeout. Add a test.
 - [ ] 2.6 Stop the VM and confirm `TERMINATED` with no termination
       schedule, then release the reservation. Only then run the live
       staging deploy, which acquires its own reservation:
-      `make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging`.
+      `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging`.
       Require all six wrapper steps, `/proc/<MainPID>/exe` digest matching
       the manifest, and checkpoint meta that changed between the pre-deploy
       capture (task 1.1) and the post-deploy verification.

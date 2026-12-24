@@ -50,15 +50,10 @@ reports only ActiveState and checkpoint meta), so they do not close 0.3.
 
 ## 0.4 SHA for all dry-runs/live deploys
 
-`cf3a9d74622b1c074a986445575eb44b97a32f2f` (merge of PR #28), full
-40-hex. Ancestry check output (2026-12-23):
-
-```
-$ git merge-base --is-ancestor cf3a9d74622b1c074a986445575eb44b97a32f2f origin/main
-merge-base --is-ancestor: exit 0 (cf3a9d7 is ancestor of origin/main)
-$ git log -1 --format='%H %s' origin/main
-cf3a9d74622b1c074a986445575eb44b97a32f2f Merge pull request #28 ...
-```
+`be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc` (merge of PR #29, the
+`remote_run` ssh-failure fix), full 40-hex. Supersedes `cf3a9d7`
+(PR #28 merge) — the fix must be in the deployed code. Ancestry check
+(2026-12-24): `git merge-base --is-ancestor be52d9e… origin/main` exit 0.
 
 Use this explicit SHA via `make deploy-cloud-shell SHA=...` (Makefile:64-73).
 The `-main` targets (Makefile:77-87) resolve `git rev-parse origin/main`
