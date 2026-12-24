@@ -2,11 +2,11 @@
 
 Recorded from the operator session. No captured command output or GCS
 artifact paths were retained in the repo for these runs — this file is
-a session record only. Task 2.4 is therefore left unchecked (it
-requires saved diagnostic output); re-run it and save the output to
-`evidence/` before checking off. GCS evidence bundles and local
-evidence directories were retained per run; run IDs below are the
-reservation identities used.
+a session record only. Tasks 2.1, 2.2, 2.2a, 2.3, 2.4, and 2.5 are
+therefore left unchecked (they require retrievable evidence); re-run
+each and save sanitized output or GCS bundle paths here before
+checking off. Task 2.5a stays checked: its evidence is the retrievable
+PR #29 merge (`be52d9e`).
 
 ## 2.1 Reservation sessions
 
