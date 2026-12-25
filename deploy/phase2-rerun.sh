@@ -8,8 +8,10 @@
 #
 # Required env (no defaults — user-specific):
 #   COMPILER_VM_RESERVATION_HELPER  reviewed Titan-Infra compiler_vm_reservation.py
-# SNAP_SSH_USER defaults to `whoami` (the OS Login identity used when
-# connecting without --user); export it only to override.
+# SNAP_SSH_USER defaults to the OS Login username derived from the
+# gcloud account email (clydemoreno@gmail.com -> clydemoreno_gmail_com);
+# export it only to override. SNAP_SSH_KEY_FILE defaults to
+# ~/.ssh/google_compute_engine for the wrapper's preflight/dry-run.
 # Defaults (override on the make command line):
 #   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, GCL_PROJECT_ID, PHASE2_SHA
 set -euo pipefail
@@ -43,10 +45,16 @@ require_helper() {
 
 require_ssh_user() {
   if [ -z "${SNAP_SSH_USER:-}" ]; then
-    # Default to the OS Login identity `gcloud compute ssh` uses when
-    # connecting without --user (the POSIX username, not the email prefix).
-    SNAP_SSH_USER="$(whoami)"
-    echo "phase2-rerun: SNAP_SSH_USER unset; defaulting to whoami ($SNAP_SSH_USER)"
+    # Derive the VM OS Login username from the gcloud account email
+    # (clydemoreno@gmail.com -> clydemoreno_gmail_com). This is only a
+    # default for the wrapper's preflight/dry-run; export SNAP_SSH_USER
+    # to override. `gcloud compute ssh` itself does not need it.
+    local account
+    account="$(gcloud config get-value account 2>/dev/null || true)"
+    if [ -n "$account" ]; then
+      SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
+      echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
+    fi
   fi
 }
 
@@ -94,29 +102,44 @@ cmd_baseline() {
 }
 
 cmd_provision() {
+  # The VM has no checkout yet (home is /home/<os-login-user>); clone
+  # once, then pull, then provision from the VM's own checkout.
   remote 2.2-provision.txt \
-    "cd ~/snap-log-forwarder && GCL_PROJECT_ID=$GCL_PROJECT_ID ./deploy/provision.sh"
+    "cd ~ && { [ -d snap-log-forwarder ] || git clone https://github.com/clarencemoreno/snap-log-forwarder.git; } && cd snap-log-forwarder && git pull --ff-only && GCL_PROJECT_ID=$GCL_PROJECT_ID ./deploy/provision.sh"
 }
 
 cmd_verify() {
   remote 2.2-verify.txt '
     ls -ld /opt/snap-staging; stat -c "%a %n" /etc/default/snap-log-forwarder-staging
-    grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY)=" /etc/default/snap-log-forwarder-staging
+    sudo -n grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY)=" /etc/default/snap-log-forwarder-staging
     systemctl is-active snap-log-forwarder-staging || echo "service not started (expected)"
-    cat /etc/tmpfiles.d/snap-deploy.conf
+    sudo -n cat /etc/tmpfiles.d/snap-deploy.conf
   '
   remote 2.3-skeleton.txt '
-    grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY|GCL_PROJECT_ID|CHECKPOINT_PATH|SOURCE_PATHS)=" /etc/default/snap-log-forwarder-staging
+    sudo -n grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY|GCL_PROJECT_ID|CHECKPOINT_PATH|SOURCE_PATHS)=" /etc/default/snap-log-forwarder-staging
   '
 }
 
+# The wrapper's remote_run uses raw ssh with an explicit key and user
+# (not `gcloud compute ssh`). Default the key to the one gcloud just
+# used successfully and derive the user from the account email.
+wrapper_ssh_env() {
+  require_ssh_user
+  [ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required for the wrapper's IAP transport"
+  export SNAP_SSH_KEY_FILE="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/google_compute_engine}"
+  [ -r "$SNAP_SSH_KEY_FILE" ] || die "SNAP_SSH_KEY_FILE not readable: $SNAP_SSH_KEY_FILE"
+  echo "phase2-rerun: wrapper SSH user=$SNAP_SSH_USER key=$SNAP_SSH_KEY_FILE"
+}
+
 cmd_preflight() {
+  wrapper_ssh_env
   mkdir -p "$EVIDENCE_DIR"
   make deploy-cloud-shell SHA="$PHASE2_SHA" ENVIRONMENT=staging PREFLIGHT_ONLY=1 \
     2>&1 | tee "$EVIDENCE_DIR/2.4-preflight.txt"
 }
 
 cmd_dryrun() {
+  wrapper_ssh_env
   mkdir -p "$EVIDENCE_DIR"
   make deploy-cloud-shell SHA="$PHASE2_SHA" ENVIRONMENT=staging DRY_RUN_ONLY=1 \
     2>&1 | tee "$EVIDENCE_DIR/2.5-dryrun.txt"
