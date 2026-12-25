@@ -117,7 +117,7 @@ cmd_provision() {
   # The VM has no checkout yet (home is /home/<os-login-user>); clone
   # once, then pull, then provision from the VM's own checkout.
   remote 2.2-provision.txt \
-    "cd ~ && { [ -d snap-log-forwarder ] || git clone https://github.com/clarencemoreno/snap-log-forwarder.git; } && cd snap-log-forwarder && git pull --ff-only && GCL_PROJECT_ID=$GCL_PROJECT_ID ./deploy/provision.sh"
+    "cd ~ && { [ -d snap-log-forwarder ] || git clone https://github.com/clarencemoreno/snap-log-forwarder.git; } && cd snap-log-forwarder && git pull --ff-only && GCL_PROJECT_ID=$GCL_PROJECT_ID bash ./deploy/provision.sh"
 }
 
 cmd_verify() {
