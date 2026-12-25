@@ -20,9 +20,10 @@ Never create new VMs. All VM access is IAP-tunnel only
 Provision only via reviewed scripts (`deploy/provision.sh`) — no
 ad-hoc `apt`/`rustup` on the box. **Staging only:** any use of
 `titan-compiler-vm` must end with the VM verified `TERMINATED`.
-Production (`portfolio-manager-rust`) is the opposite: its service
-must remain running after deployment — never stop it as part of a
-deploy.
+Production (`portfolio-manager-rust`) is the opposite: the VM stays
+`RUNNING` — the service itself is intentionally stopped and
+restarted by the transactional installer (`deploy/install.sh`); only
+the VM must never be stopped as part of a deploy.
 
 ---
 
@@ -31,13 +32,14 @@ deploy.
 On the **invoking host** (Google Cloud Shell; `titan-compiler-vm` is the staging target, NOT the build host):
 
 - Repo cloned; `origin` reachable; `cargo` toolchain working (`make test` green).
-- SSH access to the runtime VM, via one of two transports:
-  - `SSH_TRANSPORT=ssh` (default): a plain SSH key for `<user@host>`.
-  - `SSH_TRANSPORT=gcp_iap`: `gcloud` CLI authenticated with IAP access;
-    `TRADER_HOST` is then the bare GCE **instance name** (not user@host),
-    and `GCP_PROJECT` + `GCP_ZONE` are required. This is the route when
-    external SSH is firewalled off and only `35.235.240.0/20` (IAP) may
-    reach port 22.
+- SSH access to the runtime VM: **IAP tunnel only**
+  (`SSH_TRANSPORT=gcp_iap`, the wrapper's required transport).
+  Direct SSH is firewalled off — only `35.235.240.0/20` (IAP) may
+  reach port 22. `TRADER_HOST` is the bare GCE **instance name** (not
+  `user@host`); `GCP_PROJECT` + `GCP_ZONE` are required, and
+  `SNAP_SSH_USER` must be set to the pre-authorized POSIX username
+  (OS Login usernames are not the email prefix; the wrapper refuses
+  to guess).
 - No deploy credentials live in this repo.
 - `shellcheck` installed (`make deploy-lint` must pass). On a Google Cloud
   Shell, run `make cloud-shell-setup` once (or let `make deploy-cloud-shell`
@@ -47,10 +49,7 @@ On the **invoking host** (Google Cloud Shell; `titan-compiler-vm` is the staging
 Smoke-test the route before deploying:
 
 ```bash
-# ssh transport
-ssh <user@internal-ip> true
-# gcp_iap transport
-export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone>
+export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone> SNAP_SSH_USER=<posix-user>
 gcloud compute ssh <instance> --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
   --tunnel-through-iap --command "hostname"
 ```
@@ -180,10 +179,10 @@ TOCTOU tamper-after-snapshot, rollback, ambiguous outcome).
 
 ```bash
 cd ~/snap-log-forwarder
-# ssh transport
+# ssh transport — only if external SSH is open (it is NOT for these VMs)
 make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<user@internal-ip>
 # gcp_iap transport (exported first, per section 0)
-export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone>
+export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone> SNAP_SSH_USER=<posix-user>
 make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
 
@@ -194,8 +193,8 @@ Confirm the final line is `dry-run: would transfer …` and exit code is 0.
 ## 3. Live deploy
 
 ```bash
-make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transport
-# or, with the gcp_iap transport exported:
+make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transport — only if external SSH is open (it is NOT for these VMs)
+# or, with the gcp_iap transport exported (incl. SNAP_SSH_USER):
 make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
 
@@ -278,13 +277,20 @@ make deploy-cloud-shell \
   DRY_RUN_ONLY=1
 ```
 
-Production requires an explicit flag and a final interactive `DEPLOY` response:
+Production requires an explicit flag and a final interactive `DEPLOY` response.
+**Prerequisite:** the wrapper's production defaults (`/opt/snap`,
+`/etc/snap/env`) do **not** match the live production baseline
+(`/usr/local/bin`, `/etc/default/snap-log-forwarder`) — supply
+`INSTALL_DIR=/usr/local/bin` and `ENV_FILE=/etc/default/snap-log-forwarder`
+(or migrate the unit first), or preflight will correctly fail:
 
 ```bash
 SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
   make deploy-cloud-shell \
     SHA=<full-merged-sha> \
     ENVIRONMENT=production \
+    INSTALL_DIR=/usr/local/bin \
+    ENV_FILE=/etc/default/snap-log-forwarder \
     CONFIRM_PRODUCTION=1
 ```
 

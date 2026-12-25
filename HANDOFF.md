@@ -71,8 +71,10 @@ Provision only via reviewed scripts (`deploy/provision.sh`) — no ad-hoc
 `apt`/`rustup` on the box. Any use of `titan-compiler-vm` (staging
 only) must end with the VM verified `TERMINATED` (the 900s auto-stop
 timer is the backstop; `finish()` does not yet verify `TERMINATED` —
-task 2.5d). Production (`portfolio-manager-rust`) must remain running
-after deployment — never stop it as part of a deploy.
+task 2.5d). Production (`portfolio-manager-rust`) is the opposite:
+the VM stays `RUNNING` — the service itself is intentionally stopped
+and restarted by `deploy/install.sh`; only the VM must never be
+stopped as part of a deploy.
 
 Defaults (PR #22, in both the `Makefile` and the wrapper):
 
