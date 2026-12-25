@@ -10,9 +10,11 @@ tokens, or `/etc/snap/env` values into the saved files or chat.
 
 ```bash
 cd ~/snap-log-forwarder && git pull --ff-only
-export COMPILER_VM_RESERVATION_HELPER=/path/to/titan-infra/scripts/compiler_vm_reservation.py
 export SNAP_SSH_USER=<your pre-authorized POSIX username>
 ```
+
+`COMPILER_VM_RESERVATION_HELPER` is auto-detected from common
+Titan-Infra checkout locations (explicit export still wins).
 
 ## Run
 
