@@ -122,7 +122,7 @@ run-real-gcl:
 # SNAP_SSH_USER must be exported (user-specific, no defaults).
 # Run in order, or `make phase2-all` for the whole sequence.
 phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all:
-	@deploy/phase2-rerun.sh $(subst phase2-,,$@)
+	@bash deploy/phase2-rerun.sh $(subst phase2-,,$@)
 
 validate-gcl-openspec:
 	openspec validate gcl-e2e-log-push-simulation --type change --strict --no-interactive
