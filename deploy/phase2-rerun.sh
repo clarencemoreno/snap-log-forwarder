@@ -56,9 +56,15 @@ remote() {
 cmd_acquire() {
   require_helper
   mkdir -p "$EVIDENCE_DIR"
-  python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap --seconds 900 \
-    | tee "$EVIDENCE_DIR/2.1-acquire.txt"
+  local identity run_id generation
+  identity="$(python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap --seconds 900)"
+  printf '%s\n' "$identity" | tee "$EVIDENCE_DIR/2.1-acquire.txt" > /dev/null
+  printf '%s\n' "$identity" > "$EVIDENCE_DIR/.reservation-identity"
+  read -r run_id generation <<<"$identity"
+  [[ "$run_id" =~ ^[0-9a-f]{32}$ && "$generation" =~ ^[1-9][0-9]*$ ]] \
+    || die "invalid compiler VM reservation identity: $identity"
   python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
+    --run-id "$run_id" --generation "$generation" \
     | tee "$EVIDENCE_DIR/2.1-verify.txt"
 }
 
@@ -124,8 +130,14 @@ cmd_stop() {
   echo "$status" | tee "$EVIDENCE_DIR/stop-status.txt"
   [ "$status" = TERMINATED ] || die "VM did not reach TERMINATED; reservation retained"
   require_helper
+  local run_id generation
+  [ -f "$EVIDENCE_DIR/.reservation-identity" ] \
+    || die "no saved reservation identity; run phase2-acquire first"
+  read -r run_id generation < "$EVIDENCE_DIR/.reservation-identity"
   python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+    --run-id "$run_id" --generation "$generation" \
     | tee "$EVIDENCE_DIR/cleanup-release.txt"
+  rm -f "$EVIDENCE_DIR/.reservation-identity"
 }
 
 case "${1:-}" in
