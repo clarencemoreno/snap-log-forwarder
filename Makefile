@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -29,9 +29,34 @@ test-deploy-integration:
 test-cloud-shell-deploy:
 	bash deploy/tests/test_cloud_shell_deploy.sh
 
+# Install shellcheck only if missing (no-op once installed). Portable:
+# brew on macOS, apt-get on Linux. `deploy-lint` depends on this so a
+# bare `make deploy-lint` works on a fresh Cloud Shell; `make
+# deploy-cloud-shell` already covers it via cloud-shell-setup.
+bootstrap:
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		echo "shellcheck is already installed."; \
+	else \
+		case "$$(uname -s)" in \
+			Darwin) \
+				command -v brew >/dev/null 2>&1 || { echo "Error: Homebrew is required on macOS."; exit 1; }; \
+				brew install shellcheck ;; \
+			Linux) \
+				if command -v apt-get >/dev/null 2>&1; then \
+					sudo apt-get update && sudo apt-get install -y shellcheck; \
+				else \
+					echo "Error: Unsupported Linux package manager. Install shellcheck manually."; \
+					exit 1; \
+				fi ;; \
+			*) \
+				echo "Error: Unsupported OS. Install shellcheck manually."; \
+				exit 1 ;; \
+		esac; \
+	fi
+
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
-deploy-lint:
+deploy-lint: bootstrap
 	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
