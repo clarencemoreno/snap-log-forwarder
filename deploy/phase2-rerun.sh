@@ -23,8 +23,21 @@ EVIDENCE_DIR="${EVIDENCE_DIR:-evidence/phase2-rerun}"
 die() { echo "phase2-rerun: $*" >&2; exit 2; }
 
 require_helper() {
+  if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
+    # Auto-detect in common Titan-Infra checkout locations.
+    local candidate
+    for candidate in \
+      "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
+      "$HOME/code/projects/titan-infra/scripts/compiler_vm_reservation.py" \
+      "$HOME/code/titan-infra/scripts/compiler_vm_reservation.py" \
+      "$HOME/Titan-Infra/scripts/compiler_vm_reservation.py"; do
+      [ -f "$candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$candidate"; break; }
+    done
+    [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] || \
+      COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1)"
+  fi
   [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
-    || die "COMPILER_VM_RESERVATION_HELPER must point at the reviewed Titan-Infra compiler_vm_reservation.py"
+    || die "COMPILER_VM_RESERVATION_HELPER must point at the reviewed Titan-Infra compiler_vm_reservation.py (clone Titan-Infra first)"
 }
 
 require_ssh_user() {
