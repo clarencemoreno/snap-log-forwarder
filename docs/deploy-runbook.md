@@ -1,29 +1,45 @@
 # Deploy Runbook — snap-log-forwarder → trader VM
 
-This is the operator procedure for the compiler-VM-only deploy path (OpenSpec
-change `compiler-vm-deploy`). The scripts do the heavy lifting; this runbook
+This is the operator procedure for the Cloud Shell deploy path (OpenSpec
+changes `compiler-vm-deploy` and `provision-cloud-shell-runtime-contract`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
-**Honest status:** the deploy scripts have local harness coverage and a
-staging-only real-VM deployment/rollback drill recorded in the OpenSpec tasks.
-They have not been accepted as a production rollout to
-`portfolio-manager-rust`; the Cloud Shell wrapper is also pending its first
-live staging execution.
+**Status (updated 2026-12-25, `main` = `50a8a68`):** Phase 1
+preflight diagnostics is complete (PR #28, `cf3a9d7`). Phase 2
+staging provisioning was run but its evidence was not retained, so
+tasks 2.1–2.5 are unchecked pending evidence re-runs (2.5a stays
+checked — its evidence is the PR #29 merge); the live
+staging deploy (2.6) has not run. Production has not been migrated.
+The Cloud Shell wrapper is the current deploy path; the direct
+`deploy.sh`/`install.sh` path below remains independently runnable.
+
+**Guardrails for all VM work:** `titan-compiler-vm` is the staging
+target only (builds run on the invoking host, Google Cloud Shell).
+Never create new VMs. All VM access is IAP-tunnel only
+(`gcloud compute start-iap-tunnel`); direct SSH is firewalled off.
+Provision only via reviewed scripts (`deploy/provision.sh`) — no
+ad-hoc `apt`/`rustup` on the box. **Staging only:** any use of
+`titan-compiler-vm` must end with the VM verified `TERMINATED`.
+Production (`portfolio-manager-rust`) is the opposite: the VM stays
+`RUNNING` — the service itself is intentionally stopped and
+restarted by the transactional installer (`deploy/install.sh`); only
+the VM must never be stopped as part of a deploy.
 
 ---
 
 ## 0. Prerequisites (one-time)
 
-On the **compiler VM** (build/staging box, NOT the runtime VM):
+On the **invoking host** (Google Cloud Shell; `titan-compiler-vm` is the staging target, NOT the build host):
 
 - Repo cloned; `origin` reachable; `cargo` toolchain working (`make test` green).
-- SSH access to the runtime VM, via one of two transports:
-  - `SSH_TRANSPORT=ssh` (default): a plain SSH key for `<user@host>`.
-  - `SSH_TRANSPORT=gcp_iap`: `gcloud` CLI authenticated with IAP access;
-    `TRADER_HOST` is then the bare GCE **instance name** (not user@host),
-    and `GCP_PROJECT` + `GCP_ZONE` are required. This is the route when
-    external SSH is firewalled off and only `35.235.240.0/20` (IAP) may
-    reach port 22.
+- SSH access to the runtime VM: **IAP tunnel only**
+  (`SSH_TRANSPORT=gcp_iap`, the wrapper's required transport).
+  Direct SSH is firewalled off — only `35.235.240.0/20` (IAP) may
+  reach port 22. `TRADER_HOST` is the bare GCE **instance name** (not
+  `user@host`); `GCP_PROJECT` + `GCP_ZONE` are required, and
+  `SNAP_SSH_USER` must be set to the pre-authorized POSIX username
+  (OS Login usernames are not the email prefix; the wrapper refuses
+  to guess).
 - No deploy credentials live in this repo.
 - `shellcheck` installed (`make deploy-lint` must pass). On a Google Cloud
   Shell, run `make cloud-shell-setup` once (or let `make deploy-cloud-shell`
@@ -33,10 +49,7 @@ On the **compiler VM** (build/staging box, NOT the runtime VM):
 Smoke-test the route before deploying:
 
 ```bash
-# ssh transport
-ssh <user@internal-ip> true
-# gcp_iap transport
-export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone>
+export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone> SNAP_SSH_USER=<posix-user>
 gcloud compute ssh <instance> --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
   --tunnel-through-iap --command "hostname"
 ```
@@ -166,10 +179,10 @@ TOCTOU tamper-after-snapshot, rollback, ambiguous outcome).
 
 ```bash
 cd ~/snap-log-forwarder
-# ssh transport
+# ssh transport — only if external SSH is open (it is NOT for these VMs)
 make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<user@internal-ip>
 # gcp_iap transport (exported first, per section 0)
-export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone>
+export SSH_TRANSPORT=gcp_iap GCP_PROJECT=<project> GCP_ZONE=<zone> SNAP_SSH_USER=<posix-user>
 make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
 
@@ -180,10 +193,26 @@ Confirm the final line is `dry-run: would transfer …` and exit code is 0.
 ## 3. Live deploy
 
 ```bash
-make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transport
-# or, with the gcp_iap transport exported:
+make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>   # ssh transport — only if external SSH is open (it is NOT for these VMs)
+# or, with the gcp_iap transport exported (incl. SNAP_SSH_USER):
 make deploy-live SHA=<merged-sha> TRADER_HOST=<instance-name>
 ```
+
+### Preflight-only (non-mutating, Phase 1)
+
+```bash
+make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging PREFLIGHT_ONLY=1
+```
+
+Runs the remote runtime-contract checks (unit, EnvironmentFile,
+checkpoint, stop timeout, install_dir, lock_dir, kill_signal,
+sudo_writable) and exits without starting the VM, arming a timer, or
+changing anything. Requires an already-`RUNNING` VM and an owned
+reservation session; save the diagnostic output as evidence (task
+2.4). Preflight-only and dry-run bypass the wrapper's reservation
+acquisition (`cloud-shell-deploy.sh:385-395`) — ownership is operator
+discipline; no open task yet addresses reservation acquisition for
+preflight/dry-run.
 
 ### Google Cloud Shell wrapper
 
@@ -248,13 +277,20 @@ make deploy-cloud-shell \
   DRY_RUN_ONLY=1
 ```
 
-Production requires an explicit flag and a final interactive `DEPLOY` response:
+Production requires an explicit flag and a final interactive `DEPLOY` response.
+**Prerequisite:** the wrapper's production defaults (`/opt/snap`,
+`/etc/snap/env`) do **not** match the live production baseline
+(`/usr/local/bin`, `/etc/default/snap-log-forwarder`) — supply
+`INSTALL_DIR=/usr/local/bin` and `ENV_FILE=/etc/default/snap-log-forwarder`
+(or migrate the unit first), or preflight will correctly fail:
 
 ```bash
 SNAP_DEPLOY_EVIDENCE_BUCKET=<approved-bucket> \
   make deploy-cloud-shell \
     SHA=<full-merged-sha> \
     ENVIRONMENT=production \
+    INSTALL_DIR=/usr/local/bin \
+    ENV_FILE=/etc/default/snap-log-forwarder \
     CONFIRM_PRODUCTION=1
 ```
 
@@ -268,7 +304,15 @@ specific:
 | production | `snap-log-forwarder` | `/opt/snap` | `/etc/snap/env` | `titan-trader-diagnostics` |
 
 The staging values match `deploy/provision.sh`; production retains its
-separate service contract. If overriding `SERVICE_NAME`, `INSTALL_DIR`,
+separate service contract. **Actual production baseline (captured
+2026-12-23, `openspec/changes/provision-cloud-shell-runtime-contract/evidence/phase0.md`):** unit `snap-log-forwarder`,
+`ExecStart=/usr/local/bin/snap-log-forwarder`,
+`EnvironmentFiles=/etc/default/snap-log-forwarder`,
+`TimeoutStopUSec=45s`, checkpoint
+`/var/lib/snap-log-forwarder/checkpoints.json` — this differs from
+the wrapper's production defaults above (`/opt/snap`, `/etc/snap/env`),
+so production deploys must override `INSTALL_DIR`/`ENV_FILE` to match
+the live unit, or the preflight will (correctly) fail. If overriding `SERVICE_NAME`, `INSTALL_DIR`,
 `ENV_FILE`, or `GCL_LOG_NAME`, keep them consistent with the selected systemd
 unit and its EnvironmentFile. Before building, the wrapper checks the
 unit's `EnvironmentFiles` includes the selected file, along with `ExecStart`,
@@ -408,10 +452,10 @@ ownership/symlink/mode rejection and SSH-disconnect → `rollback=unknown`
 plus staging retention remain deploy.sh-side behaviors covered by the
 stubbed harness and failure playbook.
 
-> **Status: written, not yet executed.** Run this suite selectively, not as a
-> per-change gate. Record its output in
-> `openspec/changes/compiler-vm-deploy/tasks.md` §3.2 when the first run
-> happens.
+> **Status: executed once** on Lima/Debian 13 aarch64 (34 passed, 0 failed,
+> 2 skipped, 2026-12-09 — see above and `openspec/changes/compiler-vm-deploy/tasks.md` §3.2).
+> Run this suite selectively, not as a per-change gate; amd64 evidence is
+> still open (task 3.2).
 ---
 
 ## Failure playbook

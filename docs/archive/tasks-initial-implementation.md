@@ -1,5 +1,11 @@
 # OpenSpec: Task Execution Specs
 
+> **ARCHIVED — superseded.** This was the initial-implementation task
+> list (Cargo init, `rust-cloud-logger`, Qwen handoff). The project is
+> now `snap-log-forwarder`; current work is tracked in
+> `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
+> and the operator state in `HANDOFF.md`. Do not execute from this file.
+
 ## Instructions for LFM: Copy the specific task block below and give it to Qwen when it is time to execute that task.
 
 ### Task 1.1: Initialize Cargo project and define dependencies
