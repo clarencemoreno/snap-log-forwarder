@@ -204,8 +204,16 @@ make deploy-cloud-shell-staging-main
 
 To deploy the exact local `origin/main` SHA to production:
 
+> **Prerequisite:** the unqualified target uses the wrapper's production
+> defaults (`/opt/snap`, `/etc/snap/env`), which do **not** match the
+> live production baseline (`/usr/local/bin`,
+> `/etc/default/snap-log-forwarder`) — it will fail preflight until
+> the production unit is migrated. Supply the overrides (or migrate
+> the unit first):
+
 ```bash
-make deploy-cloud-shell-production-main
+INSTALL_DIR=/usr/local/bin ENV_FILE=/etc/default/snap-log-forwarder \
+  make deploy-cloud-shell-production-main
 ```
 
 Live staging uses the shared Titan-Infra compiler VM reservation. Set
