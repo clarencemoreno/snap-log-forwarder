@@ -10,11 +10,12 @@ tokens, or `/etc/snap/env` values into the saved files or chat.
 
 ```bash
 cd ~/snap-log-forwarder && git pull --ff-only
-export SNAP_SSH_USER=<your pre-authorized POSIX username>
 ```
 
 `COMPILER_VM_RESERVATION_HELPER` is auto-detected from common
 Titan-Infra checkout locations (explicit export still wins).
+`SNAP_SSH_USER` defaults to `whoami` — the OS Login identity used
+when connecting without `--user`; export it only to override.
 
 ## Run
 
