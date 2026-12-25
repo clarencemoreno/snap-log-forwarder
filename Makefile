@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -32,7 +32,7 @@ test-cloud-shell-deploy:
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint:
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done
@@ -115,6 +115,14 @@ run-real-gcl:
 	GCL_PROJECT_ID="$(GCL_PROJECT_ID)" \
 	GCL_LOG_NAME="$(or $(GCL_LOG_NAME),titan-trader-diagnostics)" \
 	exec ./target/release/snap-log-forwarder
+
+# Phase 2 evidence re-runs (Cloud Shell only). One-line targets; defaults
+# for project/zone/instance/GCL_PROJECT_ID/PHASE2_SHA live in
+# deploy/phase2-rerun.sh. Only COMPILER_VM_RESERVATION_HELPER and
+# SNAP_SSH_USER must be exported (user-specific, no defaults).
+# Run in order, or `make phase2-all` for the whole sequence.
+phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all:
+	@deploy/phase2-rerun.sh $(subst phase2-,,$@)
 
 validate-gcl-openspec:
 	openspec validate gcl-e2e-log-push-simulation --type change --strict --no-interactive

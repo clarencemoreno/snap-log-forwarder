@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Phase 2 evidence re-run steps (Cloud Shell only).
+#
+# Each subcommand performs one checklist step and tees sanitized output
+# to evidence/phase2-rerun/. Run in order:
+#   acquire -> start -> baseline -> provision -> verify -> preflight -> dryrun -> stop
+# or run all:  phase2-rerun.sh all
+#
+# Required env (no defaults — user-specific):
+#   COMPILER_VM_RESERVATION_HELPER  reviewed Titan-Infra compiler_vm_reservation.py
+#   SNAP_SSH_USER                   pre-authorized POSIX username for IAP SSH
+# Defaults (override on the make command line):
+#   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, GCL_PROJECT_ID, PHASE2_SHA
+set -euo pipefail
+
+GCP_PROJECT="${GCP_PROJECT:-portfolio-manager-485109}"
+GCP_ZONE="${GCP_ZONE:-us-central1-a}"
+STAGING_INSTANCE="${STAGING_INSTANCE:-titan-compiler-vm}"
+GCL_PROJECT_ID="${GCL_PROJECT_ID:-portfolio-manager-485109}"
+PHASE2_SHA="${PHASE2_SHA:-be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-evidence/phase2-rerun}"
+
+die() { echo "phase2-rerun: $*" >&2; exit 2; }
+
+require_helper() {
+  [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
+    || die "COMPILER_VM_RESERVATION_HELPER must point at the reviewed Titan-Infra compiler_vm_reservation.py"
+}
+
+require_ssh_user() {
+  [ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required (pre-authorized POSIX username for IAP SSH)"
+}
+
+# Run a command on the VM via IAP tunnel; output is teed to the evidence file.
+remote() {
+  local file="$1"; shift
+  require_ssh_user
+  mkdir -p "$EVIDENCE_DIR"
+  gcloud compute ssh "$STAGING_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --tunnel-through-iap --command "$*" 2>&1 | tee "$EVIDENCE_DIR/$file"
+}
+
+cmd_acquire() {
+  require_helper
+  mkdir -p "$EVIDENCE_DIR"
+  python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap --seconds 900 \
+    | tee "$EVIDENCE_DIR/2.1-acquire.txt"
+  python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
+    | tee "$EVIDENCE_DIR/2.1-verify.txt"
+}
+
+cmd_start() {
+  gcloud compute instances set-scheduling "$STAGING_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --clear-termination-time --clear-max-run-duration --quiet
+  gcloud compute instances start "$STAGING_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet
+  gcloud compute instances describe "$STAGING_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' \
+    | tee "$EVIDENCE_DIR/start-status.txt"
+}
+
+cmd_baseline() {
+  remote 0.3a-baseline.txt '
+    systemctl show -p ExecStart -p KillSignal -p TimeoutStopUSec -p EnvironmentFiles snap-log-forwarder-staging
+    sudo -n sed -E "s/^(GCL_PROJECT_ID|SOURCE_PATHS)=.*/\1=<redacted>/" /etc/default/snap-log-forwarder-staging
+    ls -l /opt/snap-staging /var/lib/snap-log-forwarder-staging 2>/dev/null || true
+  '
+}
+
+cmd_provision() {
+  remote 2.2-provision.txt \
+    "cd ~/snap-log-forwarder && GCL_PROJECT_ID=$GCL_PROJECT_ID ./deploy/provision.sh"
+}
+
+cmd_verify() {
+  remote 2.2-verify.txt '
+    ls -ld /opt/snap-staging; stat -c "%a %n" /etc/default/snap-log-forwarder-staging
+    grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY)=" /etc/default/snap-log-forwarder-staging
+    systemctl is-active snap-log-forwarder-staging || echo "service not started (expected)"
+    cat /etc/tmpfiles.d/snap-deploy.conf
+  '
+  remote 2.3-skeleton.txt '
+    grep -E "^(SINK_PROVIDER|GCL_LOG_NAME|STARTUP_POLICY|GCL_PROJECT_ID|CHECKPOINT_PATH|SOURCE_PATHS)=" /etc/default/snap-log-forwarder-staging
+  '
+}
+
+cmd_preflight() {
+  mkdir -p "$EVIDENCE_DIR"
+  make deploy-cloud-shell SHA="$PHASE2_SHA" ENVIRONMENT=staging PREFLIGHT_ONLY=1 \
+    2>&1 | tee "$EVIDENCE_DIR/2.4-preflight.txt"
+}
+
+cmd_dryrun() {
+  mkdir -p "$EVIDENCE_DIR"
+  make deploy-cloud-shell SHA="$PHASE2_SHA" ENVIRONMENT=staging DRY_RUN_ONLY=1 \
+    2>&1 | tee "$EVIDENCE_DIR/2.5-dryrun.txt"
+}
+
+cmd_stop() {
+  gcloud compute instances stop "$STAGING_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet
+  # finish() does not verify TERMINATED yet (task 2.5d); poll here.
+  local waited=0 status
+  while [ "$waited" -lt 120 ]; do
+    status="$(gcloud compute instances describe "$STAGING_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
+    [ "$status" = TERMINATED ] && break
+    sleep 5; waited=$((waited + 5))
+  done
+  echo "$status" | tee "$EVIDENCE_DIR/stop-status.txt"
+  [ "$status" = TERMINATED ] || die "VM did not reach TERMINATED; reservation retained"
+  require_helper
+  python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+    | tee "$EVIDENCE_DIR/cleanup-release.txt"
+}
+
+case "${1:-}" in
+  acquire)   cmd_acquire ;;
+  start)     cmd_start ;;
+  baseline)  cmd_baseline ;;
+  provision) cmd_provision ;;
+  verify)    cmd_verify ;;
+  preflight) cmd_preflight ;;
+  dryrun)    cmd_dryrun ;;
+  stop)      cmd_stop ;;
+  all)
+    cmd_acquire; cmd_start; cmd_baseline; cmd_provision; cmd_verify
+    cmd_preflight; cmd_dryrun; cmd_stop ;;
+  *) die "usage: $0 {acquire|start|baseline|provision|verify|preflight|dryrun|stop|all}" ;;
+esac
