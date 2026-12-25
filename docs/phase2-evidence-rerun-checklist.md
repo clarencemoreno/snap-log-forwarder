@@ -1,0 +1,44 @@
+# Phase 2 evidence re-run checklist (Cloud Shell)
+
+One-line make commands only. Defaults (project, zone, instance,
+`GCL_PROJECT_ID`, deploy SHA) live in `deploy/phase2-rerun.sh` —
+override on the command line only if needed. Each step saves
+sanitized output to `evidence/phase2-rerun/`. Never paste secrets,
+tokens, or `/etc/snap/env` values into the saved files or chat.
+
+## Setup (once)
+
+```bash
+cd ~/snap-log-forwarder && git pull --ff-only
+export COMPILER_VM_RESERVATION_HELPER=/path/to/titan-infra/scripts/compiler_vm_reservation.py
+export SNAP_SSH_USER=<your pre-authorized POSIX username>
+```
+
+## Run
+
+```bash
+make phase2-acquire    # 2.1 reservation
+make phase2-start      # start VM (clears stale termination schedule)
+make phase2-baseline   # 0.3a post-provisioning baseline
+make phase2-provision  # 2.2 provision.sh
+make phase2-verify     # 2.2a / 2.3 checks
+make phase2-preflight  # 2.4 --preflight-only
+make phase2-dryrun     # 2.5 dry-run
+make phase2-stop       # stop, verify TERMINATED, release reservation
+```
+
+Or the whole sequence in one go:
+
+```bash
+make phase2-all
+```
+
+If any step fails or the outcome is ambiguous, **retain the
+reservation** and report — do not retry blindly.
+
+## Hand back
+
+Commit `evidence/phase2-rerun/` (sanitized) and tell me the commit
+SHA. I will check off 0.3a, 2.1, 2.2, 2.2a, 2.3, 2.4, 2.5 with the
+artifact paths. Do not run 2.6 (live deploy) until these are
+checked off.
