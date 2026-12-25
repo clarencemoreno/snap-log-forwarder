@@ -91,6 +91,18 @@ cmd_start() {
   gcloud compute instances describe "$STAGING_INSTANCE" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' \
     | tee "$EVIDENCE_DIR/start-status.txt"
+  # sshd is not listening immediately after start; wait for IAP SSH
+  # before the next step (baseline) tries to connect.
+  local waited=0
+  while [ "$waited" -lt 120 ]; do
+    if gcloud compute ssh "$STAGING_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+         --tunnel-through-iap --command 'true' >/dev/null 2>&1; then
+      echo "phase2-rerun: IAP SSH ready after ${waited}s" | tee -a "$EVIDENCE_DIR/start-status.txt"
+      return 0
+    fi
+    sleep 5; waited=$((waited + 5))
+  done
+  die "IAP SSH to $STAGING_INSTANCE did not become ready within 120s"
 }
 
 cmd_baseline() {
