@@ -52,7 +52,7 @@ require_ssh_user() {
     local account
     account="$(gcloud config get-value account 2>/dev/null || true)"
     if [ -n "$account" ]; then
-      SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
+      export SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
       echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
     fi
   fi
