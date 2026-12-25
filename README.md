@@ -172,10 +172,18 @@ The optimized binary will be located at `target/release/snap`.
 Deploy only a full SHA already merged into `main`. The current path is
 the Google Cloud Shell wrapper (reservation guard, preflight, exact-SHA
 build, evidence bundles); `deploy.sh`/`install.sh` remain independently
-runnable. See [`docs/deploy-runbook.md`](docs/deploy-runbook.md) for
-the operator procedure and [`HANDOFF.md`](HANDOFF.md) for current
-state. Staging target: `titan-compiler-vm` (IAP tunnel only); never
+runnable. Builds run on Cloud Shell; staging targets `titan-compiler-vm`
+via IAP tunnel only; production is `portfolio-manager-rust`. Never
 create new VMs.
+
+- [`docs/deploy-runbook.md`](docs/deploy-runbook.md) — the deploy
+  pipeline: prerequisites, dry-run, live deploy, verification, and
+  evidence recording.
+- [`docs/manual-commands-runbook.md`](docs/manual-commands-runbook.md)
+  — manual staging operations: the reservation helper, SSH user
+  defaults, Phase 2 evidence re-runs, and the failure playbook.
+- [`HANDOFF.md`](HANDOFF.md) — current operator state and binding
+  rules.
 
 ```bash
 make deploy-cloud-shell SHA=<full-merged-sha> ENVIRONMENT=staging PREFLIGHT_ONLY=1
