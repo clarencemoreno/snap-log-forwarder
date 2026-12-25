@@ -8,7 +8,8 @@
 #
 # Required env (no defaults — user-specific):
 #   COMPILER_VM_RESERVATION_HELPER  reviewed Titan-Infra compiler_vm_reservation.py
-#   SNAP_SSH_USER                   pre-authorized POSIX username for IAP SSH
+# SNAP_SSH_USER defaults to `whoami` (the OS Login identity used when
+# connecting without --user); export it only to override.
 # Defaults (override on the make command line):
 #   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, GCL_PROJECT_ID, PHASE2_SHA
 set -euo pipefail
@@ -41,7 +42,12 @@ require_helper() {
 }
 
 require_ssh_user() {
-  [ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required (pre-authorized POSIX username for IAP SSH)"
+  if [ -z "${SNAP_SSH_USER:-}" ]; then
+    # Default to the OS Login identity `gcloud compute ssh` uses when
+    # connecting without --user (the POSIX username, not the email prefix).
+    SNAP_SSH_USER="$(whoami)"
+    echo "phase2-rerun: SNAP_SSH_USER unset; defaulting to whoami ($SNAP_SSH_USER)"
+  fi
 }
 
 # Run a command on the VM via IAP tunnel; output is teed to the evidence file.
