@@ -184,13 +184,34 @@ RESERVATION_GENERATION=""
 EVIDENCE_PERSISTED=0
 MANIFEST=""
 BUILD_DIR=""
+# Poll until the VM reports TERMINATED (bounded by wall clock). finish()
+# must not release the reservation until shutdown is confirmed (task
+# 2.5d). Each describe call is itself bounded so a hung call cannot
+# defeat the overall timeout, and a nonzero describe exit never counts
+# as a confirmed state.
+wait_for_terminated() {
+  local start=$SECONDS status rc
+  # timeout(1) is a hard prerequisite: without it a hung describe call
+  # would defeat the wall-clock bound. Fail closed (retain reservation).
+  command -v timeout >/dev/null 2>&1 || {
+    echo "timeout(1) required for TERMINATED poll; reservation retained" >&2
+    return 1
+  }
+  while [ $((SECONDS - start)) -lt "${STAGING_STOP_TIMEOUT_SECS:-120}" ]; do
+    status="$(timeout "${STAGING_STOP_POLL_SECS:-5}" gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
+    [ "$rc" -eq 0 ] && [ "$status" = TERMINATED ] && return 0
+    sleep "${STAGING_STOP_POLL_SECS:-5}"
+  done
+  return 1
+}
 finish() {
   local rc=$?
   trap - EXIT
   if [ "$ENVIRONMENT" = staging ] && [ -n "$RESERVATION_RUN_ID" ]; then
     if [ "$VM_STARTED_BY_WRAPPER" = 1 ]; then
       if ! reservation_verify || ! gcloud compute instances stop "$TARGET_INSTANCE" \
-        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet; then
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet || ! wait_for_terminated; then
         echo "staging shutdown unconfirmed; reservation retained" >&2
         rc=1
       fi
@@ -334,6 +355,9 @@ start_staging_vm_if_needed() {
 
   case "$status" in
     RUNNING)
+      # 2.5b decision: require TERMINATED before a live deploy (operator
+      # stops first). Refusing here means no auto-stop timer is armed;
+      # the operator owns the already-running VM.
       die "refusing to take over a running staging VM"
       ;;
     TERMINATED)

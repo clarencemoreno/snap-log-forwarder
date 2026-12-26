@@ -53,10 +53,20 @@ printf 'gcloud %s\n' "$*" >>"$TEST_ROOT/events"
 case "$*" in
   "auth list "*) echo operator@example.com ;;
   "config get-value project") echo portfolio-manager-485109 ;;
-  "compute instances describe "*) echo "${FAKE_VM_STATUS:-RUNNING}" ;;
+  "compute instances describe "*) 
+    if [ -f "$TEST_ROOT/stopped" ]; then
+      if [ "${FAKE_STOP_NEVER:-0}" = 1 ]; then echo "describe-status:RUNNING" >>"$TEST_ROOT/events"; echo RUNNING; exit 0; fi
+      if [ "${FAKE_STOP_POLL:-0}" = 1 ]; then
+        _n=$(cat "$TEST_ROOT/describe-count" 2>/dev/null || echo 0); _n=$((_n + 1))
+        printf '%s' "$_n" > "$TEST_ROOT/describe-count"
+        if [ "$_n" -lt 2 ]; then echo "describe-status:RUNNING" >>"$TEST_ROOT/events"; echo RUNNING; else echo "describe-status:TERMINATED" >>"$TEST_ROOT/events"; echo TERMINATED; fi
+        exit 0
+      fi
+    fi
+    echo "${FAKE_VM_STATUS:-RUNNING}" ;;
   "compute instances set-scheduling "*) exit 0 ;;
   "compute instances start "*) [ "${FAKE_START_FAIL:-0}" = 0 ] ;;
-  "compute instances stop "*) exit 0 ;;
+  "compute instances stop "*) touch "$TEST_ROOT/stopped"; exit 0 ;;
   "storage cp "*) exit 0 ;;
   "logging read "*) echo "2026-12-22T00:00:00Z" ;;
   "config get-value account") echo operator@example.com ;;
@@ -401,6 +411,37 @@ assert idx("gcloud compute instances start") < idx("gcloud compute instances sto
 PYORDER
 PASS=$((PASS + 1))
 echo "ok successful mocked staging acquires before scheduling and stops before release"
+
+# 2.5d: finish() polls describe until TERMINATED before releasing; a
+# VM that never reaches TERMINATED retains the reservation.
+: >"$TEST_ROOT/events"; : >"$TEST_ROOT/gcloud-calls"; : >"$TEST_ROOT/guard-calls"
+rm -f "$TEST_ROOT/stopped" "$TEST_ROOT/describe-count"
+printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
+  FAKE_VM_STATUS=TERMINATED FAKE_STOP_POLL=1 STAGING_STOP_POLL_SECS=1 \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging >"$TEST_ROOT/poll.out" 2>&1 \
+  || { cat "$TEST_ROOT/poll.out"; exit 1; }
+python3 - "$TEST_ROOT/events" "$TEST_ROOT/describe-count" <<'PYPOLL'
+import sys
+from pathlib import Path
+lines = Path(sys.argv[1]).read_text().splitlines()
+idx = lambda prefix: next(i for i, line in enumerate(lines) if line.startswith(prefix))
+assert idx("gcloud compute instances stop") < idx("describe-status:RUNNING"), "no post-stop poll"
+assert idx("describe-status:TERMINATED") < idx("guard release"), "release before TERMINATED observed"
+assert int(Path(sys.argv[2]).read_text()) >= 2, "expected at least two post-stop describe polls"
+PYPOLL
+PASS=$((PASS + 1))
+echo "ok finish() polls TERMINATED before releasing reservation"
+
+: >"$TEST_ROOT/events"; : >"$TEST_ROOT/gcloud-calls"; : >"$TEST_ROOT/guard-calls"
+rm -f "$TEST_ROOT/stopped" "$TEST_ROOT/describe-count"
+check_failure "staging shutdown unconfirmed" \
+  "stop without TERMINATED retains reservation" \
+  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
+  FAKE_STOP_NEVER=1 STAGING_STOP_TIMEOUT_SECS=2 STAGING_STOP_POLL_SECS=1 \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+! grep -q '^release ' "$TEST_ROOT/guard-calls"
 
 # Reservation guard failure modes (task 1.5): acquire failure mutates
 # nothing; ownership lost mid-run stops before deploy.sh and retains
