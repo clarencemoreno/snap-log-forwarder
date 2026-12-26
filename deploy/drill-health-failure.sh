@@ -40,6 +40,17 @@ cleanup_on_error() {
     log "drill: error (rc=$rc); fail-closed cleanup: stopping VM and releasing reservation"
     gcloud compute instances stop "$TARGET_INSTANCE" \
       --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 || true
+    local _waited=0 _status
+    while [ "$_waited" -lt 120 ]; do
+      _status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
+      [ "$_status" = "TERMINATED" ] && break
+      sleep 5; _waited=$((_waited + 5))
+    done
+    [ "$_status" = "TERMINATED" ] || { log "drill: VM not TERMINATED after 120s; reservation retained"; return; }
+    gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+      --clear-termination-time --clear-max-run-duration --quiet >>"$LOG_FILE" 2>&1 || true
     python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
       --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
       >>"$LOG_FILE" 2>&1 || log "drill: cleanup release failed; reservation retained for manual exact-identity release"
@@ -93,17 +104,23 @@ log "[OK] VM started"
 # --- Step 4: forced health-failure drill -----------------------------------
 log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false' (expect non-zero + rollback=restored)"
 SHA="$(git rev-parse HEAD)"
+DRILL_LOG="$EVIDENCE_DIR/2.8-drill-deploy.log"
 set +e
 SSH_TRANSPORT=gcp_iap GCP_PROJECT="$GCP_PROJECT" GCP_ZONE="$GCP_ZONE" \
   TRADER_HOST="$TARGET_INSTANCE" SERVICE_NAME=snap-log-forwarder-staging \
   INSTALL_DIR=/opt/snap-staging BINARY_NAME=snap-log-forwarder \
   REMOTE_SUDO='sudo -n' \
   HEALTH_CHECK_CMD='false' HEALTH_CHECK_SECS=5 \
-  ./deploy/deploy.sh "$SHA" >>"$LOG_FILE" 2>&1
+  ./deploy/deploy.sh "$SHA" >"$DRILL_LOG" 2>&1
 DRILL_EXIT=$?
 set -e
-INSTALL_RESULT="$(grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' "$LOG_FILE" | tail -n 1 || true)"
-log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT"
+cat "$DRILL_LOG" >>"$LOG_FILE"
+INSTALL_RESULT="$(grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' "$DRILL_LOG" | tail -n 1 || true)"
+log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT (full deploy output: $DRILL_LOG)"
+if [ "$DRILL_EXIT" -ne 0 ] && [ "$INSTALL_RESULT" != "INSTALL_RESULT rollback=restored" ]; then
+  log "drill: deploy.sh output (last 40 lines):"
+  tail -n 40 "$DRILL_LOG" | tee -a "$LOG_FILE"
+fi
 [ "$DRILL_EXIT" -ne 0 ] || die "drill unexpectedly succeeded; health failure was not injected"
 [ "$INSTALL_RESULT" = "INSTALL_RESULT rollback=restored" ] \
   || die "expected rollback=restored, got: ${INSTALL_RESULT:-<none>}"
@@ -123,6 +140,10 @@ done
 [ "$(gcloud compute instances describe "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)')" = "TERMINATED" ] \
   || die "VM did not reach TERMINATED; reservation retained"
+gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+  --clear-termination-time --clear-max-run-duration --quiet >>"$LOG_FILE" 2>&1 \
+  || die "failed to clear termination schedule before release"
 python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
   --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" >>"$LOG_FILE" 2>&1 \
   || die "reservation release failed"
