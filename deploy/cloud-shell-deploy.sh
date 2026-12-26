@@ -92,23 +92,6 @@ SNAP_DEPLOY_EVIDENCE_BUCKET="${SNAP_DEPLOY_EVIDENCE_BUCKET:-}"
 VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-60}"
 STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
 COMPILER_VM_RESERVATION_HELPER="${COMPILER_VM_RESERVATION_HELPER:-}"
-# Auto-detect the reviewed Titan-Infra helper in common checkout
-# locations (explicit export wins), mirroring phase2-rerun.sh.
-if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
-  for _candidate in \
-    "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
-    "$HOME/code/projects/titan-infra/scripts/compiler_vm_reservation.py" \
-    "$HOME/code/titan-infra/scripts/compiler_vm_reservation.py" \
-    "$HOME/Titan-Infra/scripts/compiler_vm_reservation.py"; do
-    [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
-  done
-  if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
-    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1)"
-  fi
-  [ -n "$COMPILER_VM_RESERVATION_HELPER" ] && \
-    echo "cloud-shell-deploy: COMPILER_VM_RESERVATION_HELPER auto-detected ($COMPILER_VM_RESERVATION_HELPER)" >&2
-fi
-unset _candidate
 
 validate_word() {
   local label="$1" value="$2"
