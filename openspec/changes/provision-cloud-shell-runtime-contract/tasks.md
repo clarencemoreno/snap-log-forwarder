@@ -24,10 +24,11 @@ alone do not count.
       would describe the provisioned state, not the original baseline.
       The provisioned state is recorded in `evidence/phase2.md`. Do not
       claim a pre-provisioning baseline exists. Recovery is task 0.3a.
-- [ ] 0.3a Recovery for missed 0.3: before 2.6, capture the current
+- [x] 0.3a Recovery for missed 0.3: before 2.6, capture the current
       staging state (unit, EnvironmentFile keys, checkpoint path) and
       record it explicitly as a **post-provisioning** baseline in
       `evidence/phase2.md`. This does not retroactively satisfy 0.3.
+      Evidence: `evidence/phase2-rerun/0.3a-baseline.txt` (commit `555c9cf`).
 - [x] 0.4 Fetch `origin/main` and record the full 40-hex SHA to be used for
       all dry-runs/live deploys. The SHA must be a full merged commit
       (not abbreviated, not a branch name) and an ancestor of `origin/main`;
@@ -106,16 +107,13 @@ owned by someone else — never take over another run.
   `provision.sh`. Evaluate and, if adopted, record the script and its
   verification in evidence.
 
-- [ ] 2.1 Acquire the reservation (atomic GCS create) before clearing any
+- [x] 2.1 Acquire the reservation (atomic GCS create) before clearing any
       termination schedules, starting the VM, provisioning, or running the
       direct failure drill. Verify ownership before every mutation; retain
       the reservation on ambiguous or failing cleanup.
-      Run 2026-12-23/24 (final run_id `668c3d95…`; one earlier failed
-      attempt retained the reservation and was reconciled manually after
-      stop). **Unchecked:** no retained command output or artifact paths
-      — `evidence/phase2.md` is a session record only. Re-run and save
-      evidence before checking off.
-- [ ] 2.2 Run `deploy/provision.sh` on the VM with an explicit
+      Evidence: `evidence/phase2-rerun/2.1-acquire.txt`, `2.1-verify.txt`
+      (commit `555c9cf`).
+- [x] 2.2 Run `deploy/provision.sh` on the VM with an explicit
       `GCL_PROJECT_ID=portfolio-manager-485109`. Confirm it creates
       `/opt/snap-staging`, the `0600` EnvironmentFile skeleton with the six
       canonical keys, and the staging unit — and does not start the service.
@@ -123,11 +121,9 @@ owned by someone else — never take over another run.
       `cargo` is missing (`provision.sh:152-163`), and must provision
       `/etc/tmpfiles.d/snap-deploy.conf` (`d /run/lock/snap-deploy 0755
       root root -`) and apply it with `systemd-tmpfiles --create`.
-      Run 2026-12-23: skeleton, unit, and tmpfiles verified; service not
-      started by provisioner. **Unchecked:** no retained command output
-      or artifact paths — `evidence/phase2.md` is a session record only.
-      Re-run and save evidence before checking off.
-- [ ] 2.2a If staging has a pre-existing non-conforming EnvironmentFile,
+      Evidence: `evidence/phase2-rerun/2.2-provision.txt`, `2.2-verify.txt`
+      (commit `555c9cf`).
+- [x] 2.2a If staging has a pre-existing non-conforming EnvironmentFile,
       `provision.sh` will refuse to repair it: stop, back up the
       existing files with checksums, and decide explicitly (repair by hand
       or re-provision from a clean state) — never force the provisioner.
@@ -139,38 +135,23 @@ owned by someone else — never take over another run.
       only checked by final `ExecStart`/`KillSignal` greps
       (`provision.sh:320-322`). No pre-existing non-conforming
       EnvironmentFile was found; the unit was created by the provisioner.
-      **Unchecked:** no retained command output or artifact paths —
-      `evidence/phase2.md` is a session record only. Re-run and save
-      evidence before checking off.
-- [ ] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
+      Evidence: `evidence/phase2-rerun/2.2-provision.txt` (commit `555c9cf`).
+- [x] 2.3 Verify the generated skeleton already sets `SINK_PROVIDER=gcp`,
       `GCL_LOG_NAME=snap-log-forwarder-staging`, and
       `STARTUP_POLICY=backfill` (`provision.sh:243-253`). Make no manual
       edits unless a value is genuinely wrong; any edit must be re-validated
       against `provision.sh`'s canonical-form rules.
-      Run 2026-12-23: all three values verified as generated.
-      **Unchecked:** no retained command output or artifact paths —
-      `evidence/phase2.md` is a session record only. Re-run and save
-      evidence before checking off.
-- [ ] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
+      Evidence: `evidence/phase2-rerun/2.3-skeleton.txt` (commit `555c9cf`).
+- [x] 2.4 Run `--preflight-only` for staging from Cloud Shell **inside the
       owned session**; all checks must pass. Save the diagnostic output as
       evidence.
-      Run 2026-12-24: all 7 checks passed (after the host-gate exemption
-      for preflight/dry-run, PR #29-era fix `e3bd425`). **Unchecked:**
-      the diagnostic output was not retained as a repo artifact — only
-      this session record exists. Re-run and save the output to
-      `evidence/` before checking off.
-- [ ] 2.5 Run the dry-run **inside the owned session**:
+      Evidence: `evidence/phase2-rerun/2.4-preflight.txt` (commit `555c9cf`).
+- [x] 2.5 Run the dry-run **inside the owned session**:
       `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging DRY_RUN_ONLY=1`.
       The dry-run itself must never start the VM or arm a timer (merged
       PR #25 behavior: it requires an already-running VM). Confirm no
       binary, service, or config change.
-      Run 2026-12-24: preflight green, tests passed, stopped before
-      transfer; no binary, service, or config change. (Preflight-only and
-      dry-run bypass `acquire_staging_reservation` — ownership was
-      operator discipline, not wrapper-enforced.) **Unchecked:** no
-      retained command output or artifact paths — `evidence/phase2.md`
-      is a session record only. Re-run and save evidence before
-      checking off.
+      Evidence: `evidence/phase2-rerun/2.5-dryrun.txt` (commit `555c9cf`).
 - [x] 2.5a `remote_run` ssh-failure fix (PR #29, merged `be52d9e`): the
       unguarded `ssh` call under `set -e` killed the wrapper silently on
       any ssh failure instead of returning the code to callers (which also
