@@ -145,7 +145,8 @@ run-real-gcl:
 # for project/zone/instance/GCL_PROJECT_ID/PHASE2_SHA live in
 # deploy/phase2-rerun.sh. COMPILER_VM_RESERVATION_HELPER is auto-detected
 # from common Titan-Infra checkout locations (explicit export wins);
-# only SNAP_SSH_USER must be exported (user-specific, no defaults).
+# SNAP_SSH_USER defaults to the OS Login username derived from the
+# active account (export to override).
 # Run in order, or `make phase2-all` for the whole sequence.
 phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all:
 	@bash deploy/phase2-rerun.sh $(subst phase2-,,$@)

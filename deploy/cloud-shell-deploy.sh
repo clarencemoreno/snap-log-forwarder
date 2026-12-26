@@ -288,9 +288,10 @@ remote_run() {
   # ~/.ssh/id_ed25519) must already be authorized for this instance
   # (OS Login / authorized key) and the caller must have IAP tunnel
   # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
-  # SNAP_SSH_USER is required: OS Login POSIX usernames are not the
-  # Google account's email prefix, so guessing would reject authorized
-  # keys. HostKeyAlias pins host-key verification to this instance
+  # SNAP_SSH_USER defaults to the OS Login POSIX username derived from
+  # the active account (email with '@' and '.' replaced by '_'), the
+  # same derivation phase2-rerun.sh uses. Export SNAP_SSH_USER to
+  # override. HostKeyAlias pins host-key verification to this instance
   # across the fresh local ports each tunnel allocates.
   local key_file port tunnel_pid rc tries
   key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
@@ -316,7 +317,10 @@ remote_run() {
   fi
   local ssh_user
   ssh_user="${SNAP_SSH_USER:-}"
-  [ -n "$ssh_user" ] || { kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true; die "SNAP_SSH_USER is required for IAP transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  if [ -z "$ssh_user" ]; then
+    ssh_user="$(printf '%s' "$ACTIVE_ACCOUNT" | tr '@.' '__')"
+    echo "cloud-shell-deploy: SNAP_SSH_USER unset; derived from account ($ssh_user)" >&2
+  fi
   rc=0
   ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=accept-new \
