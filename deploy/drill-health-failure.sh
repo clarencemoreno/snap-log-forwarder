@@ -96,14 +96,28 @@ log "[OK] reservation run_id=$RESERVATION_RUN_ID generation=$RESERVATION_GENERAT
 
 # --- Step 3: start VM -------------------------------------------------------
 log "[3/7] Starting staging VM"
+python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
+  --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
+  >>"$LOG_FILE" 2>&1 || die "reservation ownership lost before VM start"
 gcloud compute instances start "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
   || die "VM start failed"
 log "[OK] VM started"
 
+remote_assert() { # remote_assert <command> — run via IAP SSH as SNAP_SSH_USER
+  gcloud compute ssh "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --user="$SNAP_SSH_USER" --tunnel-through-iap \
+    --ssh-flag="-i $SNAP_SSH_KEY_FILE" --ssh-flag="-o IdentitiesOnly=yes" \
+    --ssh-flag="-o BatchMode=yes" --command="$1" 2>>"$LOG_FILE"
+}
+
 # --- Step 4: forced health-failure drill -----------------------------------
 log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false' (expect non-zero + rollback=restored)"
 SHA="$(git rev-parse HEAD)"
+PRE_SHA="$(remote_assert "sudo -n sha256sum /opt/snap-staging/snap-log-forwarder | awk '{print \$1}'")" \
+  || die "cannot capture pre-drill live binary checksum"
+[ -n "$PRE_SHA" ] || die "pre-drill live binary checksum is empty"
+log "pre-drill live sha256=$PRE_SHA"
 DRILL_LOG="$EVIDENCE_DIR/2.8-drill-deploy.log"
 set +e
 SSH_TRANSPORT=gcp_iap GCP_PROJECT="$GCP_PROJECT" GCP_ZONE="$GCP_ZONE" \
@@ -124,10 +138,20 @@ fi
 [ "$DRILL_EXIT" -ne 0 ] || die "drill unexpectedly succeeded; health failure was not injected"
 [ "$INSTALL_RESULT" = "INSTALL_RESULT rollback=restored" ] \
   || die "expected rollback=restored, got: ${INSTALL_RESULT:-<none>}"
-log "[OK] forced health failure rolled back as expected"
+grep -q "install: health check failed for sha=$SHA" "$DRILL_LOG" \
+  || die "no explicit health-check failure evidence in deploy output"
+POST_SHA="$(remote_assert "sudo -n sha256sum /opt/snap-staging/snap-log-forwarder | awk '{print \$1}'")" \
+  || die "cannot capture post-drill live binary checksum"
+[ "$POST_SHA" = "$PRE_SHA" ] || die "live binary checksum not restored: pre=$PRE_SHA post=$POST_SHA"
+remote_assert "systemctl is-active --quiet snap-log-forwarder-staging" \
+  || die "service not active after rollback"
+log "[OK] forced health failure rolled back: checksum restored ($POST_SHA), service active"
 
 # --- Step 5: stop, confirm TERMINATED, release ------------------------------
 log "[5/7] Stopping VM and releasing reservation"
+python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
+  --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
+  >>"$LOG_FILE" 2>&1 || die "reservation ownership lost before stop; not stopping"
 gcloud compute instances stop "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
   || die "VM stop failed"
