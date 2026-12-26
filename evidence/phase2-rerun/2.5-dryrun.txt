@@ -1,0 +1,624 @@
+make[1]: Entering directory '/home/clydemoreno/snap-log-forwarder'
+cloud-shell-setup: OK
+deploy/cloud-shell-deploy.sh \
+	--sha "be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc" \
+	--environment "staging" \
+	 \
+	--dry-run-only \
+	
+deployment intent:
+  environment: staging
+  sha: be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc
+  target: portfolio-manager-485109/us-central1-a/titan-compiler-vm
+  service: snap-log-forwarder-staging
+  install: /opt/snap-staging/snap-log-forwarder
+  environment file: /etc/default/snap-log-forwarder-staging
+[1/6] Checking GCP/IAP access and runtime service preconditions...
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+preflight: PASS install_dir (actual=/opt/snap-staging)
+preflight: PASS lock_dir (actual=/run/lock/snap-deploy)
+preflight: PASS exec_start (actual=/opt/snap-staging/snap-log-forwarder)
+preflight: PASS environment_file (actual=/etc/default/snap-log-forwarder-staging)
+preflight: PASS kill_signal (actual=2)
+preflight: PASS stop_timeout (actual=45s)
+preflight: PASS sudo_writable (actual=/opt/snap-staging)
+preflight: INFO active_state (actual=inactive)
+preflight: INFO checkpoint (path=/var/lib/snap-staging/checkpoints.json meta=122:1796871890)
+[OK] Remote preflight: state=inactive signal=2 stop-timeout=45s checkpoint=122:1796871890
+[2/6] Running tests and building the exact merged SHA...
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling memchr v2.8.3
+   Compiling smallvec v1.16.4
+   Compiling syn v3.0.9
+   Compiling pin-project-lite v0.2.17
+   Compiling stable_deref_trait v1.2.1
+   Compiling futures-core v0.3.34
+   Compiling serde_core v1.0.229
+   Compiling autocfg v1.5.1
+   Compiling itoa v1.0.18
+   Compiling num-traits v0.2.19
+   Compiling syn v2.0.119
+   Compiling synstructure v0.14.0
+   Compiling parking_lot_core v0.9.12
+   Compiling shlex v2.0.1
+   Compiling serde v1.0.229
+   Compiling find-msvc-tools v0.1.15
+   Compiling scopeguard v1.2.0
+   Compiling bytes v1.12.1
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerofrom v0.1.8
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling yoke v0.8.4
+   Compiling serde_derive v1.0.229
+   Compiling cc v1.11.0
+   Compiling zerovec v0.11.9
+   Compiling once_cell v1.21.4
+   Compiling ring v0.17.14
+   Compiling tinystr v0.8.5
+   Compiling lock_api v0.4.14
+   Compiling errno v0.3.14
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.11
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling futures-io v0.3.34
+   Compiling futures-sink v0.3.34
+   Compiling utf_types v1.0.0
+   Compiling utf8_iter v1.1.0
+   Compiling regex-automata v0.4.18
+   Compiling icu_locale_core v2.4.0
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling tracing-core v0.1.36
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling tokio-macros v2.7.2
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling log v0.4.35
+   Compiling zmij v1.0.23
+   Compiling icu_properties_data v2.4.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling tokio v1.54.1
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling futures-channel v0.3.34
+   Compiling futures-macro v0.3.34
+   Compiling getrandom v0.2.17
+   Compiling fnv v1.0.7
+   Compiling untrusted v0.9.0
+   Compiling futures-task v0.3.34
+   Compiling slab v0.4.12
+   Compiling crossbeam-utils v0.8.23
+   Compiling serde_json v1.0.154
+   Compiling futures-util v0.3.34
+   Compiling http v0.2.12
+   Compiling tracing-attributes v0.1.31
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties v2.4.0
+   Compiling tracing v0.1.44
+   Compiling icu_normalizer v2.4.0
+   Compiling httparse v1.10.1
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.17.1
+   Compiling rustversion v1.0.23
+   Compiling idna_adapter v1.2.2
+   Compiling form_urlencoded v1.2.2
+   Compiling tokio-util v0.7.20
+   Compiling thiserror v1.0.69
+   Compiling anstyle v1.0.14
+   Compiling rustls v0.21.12
+   Compiling indexmap v2.14.2
+   Compiling getrandom v0.1.16
+   Compiling try-lock v0.2.5
+   Compiling zerocopy v0.8.63
+   Compiling want v0.3.2
+   Compiling idna v1.1.0
+   Compiling h2 v0.3.27
+   Compiling http-body v0.4.6
+   Compiling sct v0.7.1
+   Compiling rustls-webpki v0.101.7
+   Compiling thiserror-impl v1.0.69
+   Compiling socket2 v0.5.10
+   Compiling ryu v1.0.23
+   Compiling httpdate v1.0.3
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling utf8parse v0.2.2
+   Compiling inotify-sys v0.1.8
+   Compiling tower-service v0.3.3
+   Compiling thiserror v2.0.21
+   Compiling time-macros v0.2.32
+   Compiling anstyle-parse v1.0.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling hyper v0.14.32
+   Compiling url v2.5.8
+   Compiling encoding_rs v0.8.44
+   Compiling regex v1.13.1
+   Compiling num-integer v0.1.47
+   Compiling thiserror-impl v2.0.21
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling predicates-core v1.0.10
+   Compiling powerfmt v0.2.1
+   Compiling base64 v0.21.7
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling deranged v0.5.9
+   Compiling lazy_static v1.5.1
+   Compiling anstream v1.0.0
+   Compiling num-bigint v0.4.8
+   Compiling ppv-lite86 v0.2.21
+   Compiling time v0.3.55
+   Compiling rand_core v0.5.1
+   Compiling tokio-rustls v0.24.1
+   Compiling async-trait v0.1.92
+   Compiling base64 v0.22.1
+   Compiling normalize-line-endings v0.3.0
+   Compiling same-file v1.0.6
+   Compiling clap_lex v1.1.1
+   Compiling core_detect v1.0.0
+   Compiling syn v1.0.109
+   Compiling strsim v0.11.1
+   Compiling multiversion_no_op v1.0.0
+   Compiling bitflags v1.3.2
+   Compiling anyhow v1.0.104
+   Compiling difflib v0.4.0
+   Compiling simdutf8 v0.1.5
+   Compiling heck v0.5.0
+   Compiling clap_derive v4.6.7
+   Compiling simple_asn1 v0.6.4
+   Compiling inotify v0.9.6
+   Compiling clap_builder v4.6.7
+   Compiling walkdir v2.5.0
+   Compiling pem v3.0.6
+   Compiling hyper-rustls v0.24.2
+   Compiling rand_chacha v0.2.2
+   Compiling sharded-slab v0.1.7
+   Compiling rustls-pemfile v1.0.4
+   Compiling crossbeam-channel v0.5.17
+   Compiling concurrent-queue v2.5.0
+   Compiling mio v0.8.11
+   Compiling tracing-log v0.2.0
+   Compiling matchers v0.2.0
+   Compiling tracing-serde v0.2.0
+   Compiling filetime v0.2.29
+   Compiling thread_local v1.1.10
+   Compiling ipnet v2.12.2
+   Compiling parking v2.2.1
+   Compiling either v1.19.0
+   Compiling nu-ansi-term v0.50.3
+   Compiling http-types v2.12.0
+   Compiling rustix v1.1.6
+   Compiling getrandom v0.4.3
+   Compiling termtree v0.5.1
+   Compiling event-listener v2.5.3
+   Compiling fastrand v1.9.0
+   Compiling bitflags v2.13.2
+   Compiling mime v0.3.17
+   Compiling waker-fn v1.2.0
+   Compiling sync_wrapper v0.1.2
+   Compiling webpki-roots v0.25.4
+   Compiling futures-lite v1.13.0
+   Compiling reqwest v0.11.27
+   Compiling async-channel v1.9.0
+   Compiling predicates-tree v1.0.13
+   Compiling tracing-subscriber v0.3.23
+   Compiling itertools v0.10.5
+   Compiling clap v4.6.7
+   Compiling notify v6.1.1
+   Compiling rand v0.7.3
+   Compiling jsonwebtoken v9.3.1
+   Compiling serde_qs v0.8.5
+   Compiling futures-executor v0.3.34
+   Compiling float-cmp v0.10.0
+   Compiling float-cmp v0.9.0
+   Compiling num_cpus v1.17.0
+   Compiling assert_cmd v2.2.2
+   Compiling dotenvy v0.15.7
+   Compiling infer v0.2.3
+   Compiling retain_mut v0.1.9
+   Compiling deadpool-runtime v0.1.4
+   Compiling linux-raw-sys v0.12.1
+   Compiling base64 v0.13.1
+   Compiling deadpool v0.9.5
+   Compiling mockall_derive v0.11.4
+   Compiling predicates v2.1.5
+   Compiling predicates v3.1.4
+   Compiling futures v0.3.34
+   Compiling assert-json-diff v2.0.2
+   Compiling bstr v1.13.1
+   Compiling wait-timeout v0.2.1
+   Compiling fragile v2.1.0
+   Compiling fastrand v2.5.0
+   Compiling downcast v0.11.0
+   Compiling futures-timer v3.0.4
+   Compiling tempfile v3.27.0
+   Compiling wiremock v0.5.22
+   Compiling mockall v0.11.4
+   Compiling snap-log-forwarder v0.1.0 (/tmp/snap-cloud-shell-build.OPv6iF9F)
+   Compiling nix v0.27.1
+warning: unused variable: `app`
+  --> tests/e2e.rs:30:9
+   |
+30 |     let app = AppGuard::spawn_with_env(&[
+   |         ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `mock`
+  --> tests/e2e.rs:74:9
+   |
+74 |     let mock = Mock::given(matchers::method("POST"))
+   |         ^^^^ help: if this is intentional, prefix it with an underscore: `_mock`
+
+warning: unused variable: `app`
+  --> tests/e2e.rs:84:9
+   |
+84 |     let app = AppGuard::spawn_with_env(&[
+   |         ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: unused variable: `app`
+   --> tests/e2e.rs:130:9
+    |
+130 |     let app = AppGuard::spawn_with_env(&[
+    |         ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: unused variable: `app`
+   --> tests/e2e.rs:182:9
+    |
+182 |     let app = AppGuard::spawn_with_env(&[
+    |         ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: unused variable: `app`
+   --> tests/e2e.rs:228:9
+    |
+228 |     let app = AppGuard::spawn_with_env(&[
+    |         ^^^ help: if this is intentional, prefix it with an underscore: `_app`
+
+warning: associated items `spawn`, `write_file`, `wait`, and `child` are never used
+  --> tests/common/app_guard.rs:60:18
+   |
+17 | impl AppGuard {
+   | ------------- associated items in this implementation
+...
+60 |     pub async fn spawn(args: &[&str]) -> Self {
+   |                  ^^^^^
+...
+65 |     pub fn write_file(&self, path: &Path, content: &str) {
+   |            ^^^^^^^^^^
+...
+70 |     pub async fn wait(&self, duration: Duration) {
+   |                  ^^^^
+...
+75 |     pub fn child(&self) -> &Child {
+   |            ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `AppBuilder` is never constructed
+  --> tests/common/app_guard.rs:89:12
+   |
+89 | pub struct AppBuilder {
+   |            ^^^^^^^^^^
+
+warning: multiple associated items are never used
+   --> tests/common/app_guard.rs:101:12
+    |
+ 99 | impl AppBuilder {
+    | --------------- associated items in this implementation
+100 |     /// Create a new AppBuilder
+101 |     pub fn new() -> Self {
+    |            ^^^
+...
+114 |     pub fn watch_path(mut self, path: &str) -> Self {
+    |            ^^^^^^^^^^
+...
+120 |     pub fn api_url(mut self, url: &str) -> Self {
+    |            ^^^^^^^
+...
+126 |     pub fn api_key(mut self, key: &str) -> Self {
+    |            ^^^^^^^
+...
+132 |     pub fn debounce_ms(mut self, ms: u64) -> Self {
+    |            ^^^^^^^^^^^
+...
+138 |     pub fn max_retries(mut self, retries: u32) -> Self {
+    |            ^^^^^^^^^^^
+...
+144 |     pub fn log_json_path(mut self, path: &str) -> Self {
+    |            ^^^^^^^^^^^^^
+...
+150 |     pub fn arg(mut self, arg: &str) -> Self {
+    |            ^^^
+...
+156 |     pub async fn spawn(self) -> AppGuard {
+    |                  ^^^^^
+
+warning: function `setup_mock_server` is never used
+ --> tests/common/mock_api.rs:6:14
+  |
+6 | pub async fn setup_mock_server() -> MockServer {
+  |              ^^^^^^^^^^^^^^^^^
+
+warning: function `expect_json_post_multiple` is never used
+  --> tests/common/mock_api.rs:48:14
+   |
+48 | pub async fn expect_json_post_multiple(
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `snap-log-forwarder` (test "e2e") generated 11 warnings (run `cargo fix --test "e2e" -p snap-log-forwarder` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 35s
+     Running unittests src/lib.rs (target/debug/build/snap-log-forwarder/474c386cde0fa3f9/out/snap_log_forwarder-474c386cde0fa3f9)
+
+running 8 tests
+test config::tests::test_load_config_from_env ... ok
+test config::tests::test_load_config_with_defaults ... ok
+test processor::tests::test_read_and_validate_file_not_found ... ok
+test processor::tests::test_read_and_validate_invalid_json ... ok
+test processor::tests::test_read_and_validate_success ... ok
+test sender::tests::test_send_payload_4xx_fail_fast ... ok
+test sender::tests::test_send_payload_5xx_retry ... ok
+test sender::tests::test_send_payload_success ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/snap-log-forwarder/b1dcb9a9ef014557/out/snap_log_forwarder-b1dcb9a9ef014557)
+
+running 14 tests
+test config::tests::test_load_config_from_env ... ok
+test config::tests::test_load_config_with_defaults ... ok
+test gcl::auth::tests::metadata_token_request_uses_get ... ok
+test gcl::tests::checkpoint_round_trip_is_json_only ... ok
+test gcl::tests::oversized_partial_record_is_discarded_through_newline ... ok
+test gcl::tests::scan_only_emits_complete_lines_and_skips_invalid_lines ... ok
+test gcl::tests::severity_maps_common_levels ... ok
+test gcl::tests::timestamp_shape_detects_rfc3339 ... ok
+test processor::tests::test_read_and_validate_file_not_found ... ok
+test processor::tests::test_read_and_validate_invalid_json ... ok
+test processor::tests::test_read_and_validate_success ... ok
+test sender::tests::test_send_payload_4xx_fail_fast ... ok
+test sender::tests::test_send_payload_5xx_retry ... ok
+test sender::tests::test_send_payload_success ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/e2e.rs (target/debug/build/snap-log-forwarder/d9b76ab9b0debb6d/out/e2e-d9b76ab9b0debb6d)
+
+running 6 tests
+test test_e2e_auth_failure_no_retry ...    Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling smallvec v1.16.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling syn v3.0.9
+   Compiling shlex v2.0.1
+   Compiling cc v1.11.0
+   Compiling pin-project-lite v0.2.17
+   Compiling itoa v1.0.18
+   Compiling scopeguard v1.2.0
+   Compiling parking_lot_core v0.9.12
+   Compiling syn v2.0.119
+   Compiling ring v0.17.14
+   Compiling synstructure v0.14.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling zerofrom v0.1.8
+   Compiling zerovec-derive v0.11.7
+   Compiling yoke v0.8.4
+   Compiling displaydoc v0.2.7
+   Compiling zerovec v0.11.9
+   Compiling once_cell v1.21.4
+   Compiling serde_core v1.0.229
+   Compiling bytes v1.12.1
+   Compiling tinystr v0.8.5
+   Compiling tracing-core v0.1.36
+   Compiling lock_api v0.4.14
+   Compiling errno v0.3.14
+   Compiling getrandom v0.2.17
+   Compiling utf_types v1.0.0
+   Compiling untrusted v0.9.0
+   Compiling log v0.4.35
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling utf8_iter v1.1.0
+   Compiling icu_locale_core v2.4.0
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling tokio-macros v2.7.2
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling autocfg v1.5.1
+   Compiling icu_properties_data v2.4.0
+   Compiling serde v1.0.229
+   Compiling futures-core v0.3.34
+   Compiling icu_normalizer_data v2.4.0
+   Compiling num-traits v0.2.19
+   Compiling tokio v1.54.1
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling tracing-attributes v0.1.31
+   Compiling serde_derive v1.0.229
+   Compiling rustversion v1.0.23
+   Compiling fnv v1.0.7
+   Compiling zmij v1.0.23
+   Compiling http v0.2.12
+   Compiling tracing v0.1.44
+   Compiling httparse v1.10.1
+   Compiling rustls v0.21.12
+   Compiling futures-sink v0.3.34
+   Compiling serde_json v1.0.154
+   Compiling futures-task v0.3.34
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.17.1
+   Compiling futures-util v0.3.34
+   Compiling indexmap v2.14.2
+   Compiling tokio-util v0.7.20
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling rustls-webpki v0.101.7
+   Compiling sct v0.7.1
+   Compiling percent-encoding v2.3.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling thiserror v2.0.21
+   Compiling inotify-sys v0.1.8
+   Compiling slab v0.4.12
+   Compiling memchr v2.8.3
+   Compiling try-lock v0.2.5
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling want v0.3.2
+   Compiling h2 v0.3.27
+   Compiling time-macros v0.2.32
+   Compiling form_urlencoded v1.2.2
+   Compiling num-integer v0.1.47
+   Compiling encoding_rs v0.8.44
+   Compiling idna_adapter v1.2.2
+   Compiling http-body v0.4.6
+   Compiling futures-channel v0.3.34
+   Compiling thiserror-impl v2.0.21
+   Compiling socket2 v0.5.10
+   Compiling tower-service v0.3.3
+   Compiling regex-syntax v0.8.11
+   Compiling anstyle v1.0.14
+   Compiling httpdate v1.0.3
+   Compiling deranged v0.5.9
+   Compiling anstyle-query v1.1.5
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling powerfmt v0.2.1
+   Compiling colorchoice v1.0.5
+   Compiling anstream v1.0.0
+   Compiling time v0.3.55
+   Compiling regex-automata v0.4.18
+   Compiling hyper v0.14.32
+   Compiling tokio-rustls v0.24.1
+   Compiling idna v1.1.0
+   Compiling num-bigint v0.4.8
+   Compiling multiversion_no_op v1.0.0
+   Compiling thiserror v1.0.69
+   Compiling base64 v0.21.7
+   Compiling strsim v0.11.1
+   Compiling same-file v1.0.6
+   Compiling clap_lex v1.1.1
+   Compiling lazy_static v1.5.1
+   Compiling heck v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling simdutf8 v0.1.5
+   Compiling bitflags v1.3.2
+   Compiling ryu v1.0.23
+   Compiling base64 v0.22.1
+   Compiling serde_urlencoded v0.7.1
+   Compiling pem v3.0.6
+   Compiling inotify v0.9.6
+   Compiling clap_derive v4.6.7
+   Compiling sharded-slab v0.1.7
+   Compiling clap_builder v4.6.7
+   Compiling walkdir v2.5.0
+   Compiling rustls-pemfile v1.0.4
+   Compiling crossbeam-channel v0.5.17
+   Compiling simple_asn1 v0.6.4
+   Compiling url v2.5.8
+   Compiling hyper-rustls v0.24.2
+   Compiling matchers v0.2.0
+   Compiling tracing-serde v0.2.0
+   Compiling tracing-log v0.2.0
+   Compiling mio v0.8.11
+   Compiling thiserror-impl v1.0.69
+   Compiling filetime v0.2.29
+   Compiling thread_local v1.1.10
+   Compiling mime v0.3.17
+   Compiling nu-ansi-term v0.50.3
+   Compiling sync_wrapper v0.1.2
+   Compiling webpki-roots v0.25.4
+   Compiling ipnet v2.12.2
+   Compiling tracing-subscriber v0.3.23
+   Compiling reqwest v0.11.27
+   Compiling notify v6.1.1
+   Compiling clap v4.6.7
+   Compiling jsonwebtoken v9.3.1
+   Compiling async-trait v0.1.92
+   Compiling dotenvy v0.15.7
+   Compiling snap-log-forwarder v0.1.0 (/tmp/snap-cloud-shell-build.OPv6iF9F)
+    Finished `release` profile [optimized] target(s) in 1m 56s
+ok
+test test_e2e_debouncing_rapid_writes ...     Finished `release` profile [optimized] target(s) in 0.15s
+ok
+test test_e2e_graceful_shutdown ...     Finished `release` profile [optimized] target(s) in 0.15s
+ok
+test test_e2e_happy_path ...     Finished `release` profile [optimized] target(s) in 0.14s
+ok
+test test_e2e_invalid_json_handling ...     Finished `release` profile [optimized] target(s) in 0.15s
+ok
+test test_e2e_retry_on_5xx ...     Finished `release` profile [optimized] target(s) in 0.15s
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 140.97s
+
+     Running tests/gcl_e2e.rs (target/debug/build/snap-log-forwarder/05c1da1aa4ae942c/out/gcl_e2e-05c1da1aa4ae942c)
+
+running 16 tests
+test gcl_e2e_400_fails_fast_without_advancing_checkpoint ... ok
+test gcl_e2e_401_invalidates_token_and_retries_batch_once ... ok
+test gcl_e2e_checkpoint_prevents_resending_acknowledged_records_after_restart ... ok
+test gcl_e2e_file_replacement_and_truncation_restart_offsets ... ok
+test gcl_e2e_five_xx_retries_same_batch_before_checkpointing ... ok
+test gcl_e2e_partial_line_and_malformed_record_do_not_block_later_records ... ok
+test gcl_e2e_persistent_401_is_bounded_and_keeps_checkpoint ... ok
+test gcl_e2e_restart_keeps_discarding_oversized_record_suffix ... ok
+test gcl_e2e_rotation_drains_unread_records_from_old_open_file ... ok
+test gcl_e2e_serialized_byte_limit_splits_batches_without_loss ... ok
+test gcl_e2e_shutdown_flushes_pending_batch ... ok
+test gcl_e2e_size_limit_splits_batches_without_loss ... ok
+test gcl_e2e_tail_startup_policy_skips_existing_lines_only ... ok
+test gcl_e2e_time_limit_coalesces_records_from_both_sources ... ok
+test gcl_e2e_token_expiry_refreshes_before_second_write ... ok
+test gcl_e2e_two_jsonl_sources_map_and_batch_with_source_timestamps ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.40s
+
+   Doc-tests snap_log_forwarder
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling ring v0.17.14
+   Compiling rustls v0.21.12
+   Compiling rustls-webpki v0.101.7
+   Compiling sct v0.7.1
+   Compiling jsonwebtoken v9.3.1
+   Compiling tokio-rustls v0.24.1
+   Compiling hyper-rustls v0.24.2
+   Compiling reqwest v0.11.27
+   Compiling snap-log-forwarder v0.1.0 (/tmp/snap-cloud-shell-build.OPv6iF9F)
+    Finished `release` profile [optimized] target(s) in 41.11s
+[OK] Tests and release build completed
+make-build-manifest: wrote /tmp/snap-cloud-shell-build.OPv6iF9F/manifest.env
+[OK] Verified-build manifest created: sha256=adc1cc04a6435355c8b69b33f778b246b30f6b9664f37d0a4c44b1f9530c5367
+[3/6] Running the existing deploy script in dry-run mode...
+2026-12-26T00:55:46Z SHA be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc verified on origin/main
+2026-12-26T00:55:46Z PREBUILT_BIN mode: local build and tests SKIPPED; artifact=/tmp/snap-cloud-shell-build.OPv6iF9F/target/release/snap-log-forwarder manifest=/tmp/snap-cloud-shell-build.OPv6iF9F/manifest.env sha256=adc1cc04a6435355c8b69b33f778b246b30f6b9664f37d0a4c44b1f9530c5367
+2026-12-26T00:55:46Z binary sha256: adc1cc04a6435355c8b69b33f778b246b30f6b9664f37d0a4c44b1f9530c5367
+2026-12-26T00:55:46Z dry-run: would transfer snap-log-forwarder (adc1cc04a6435355c8b69b33f778b246b30f6b9664f37d0a4c44b1f9530c5367) to titan-compiler-vm:/opt/snap-staging and install
+[OK] Deploy dry-run completed
+dry-run-only completed; runtime VM was not changed
+local evidence: /tmp/snap-cloud-shell-deploy.lPEhfqKj
+cloud-shell-deploy: completed; local evidence retained at /tmp/snap-cloud-shell-deploy.lPEhfqKj
+make[1]: Leaving directory '/home/clydemoreno/snap-log-forwarder'

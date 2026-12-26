@@ -1,0 +1,63 @@
+make[1]: Entering directory '/home/clydemoreno/snap-log-forwarder'
+cloud-shell-setup: installing: shellcheck
+********************************************************************************
+You are running apt-get inside of Cloud Shell. Note that your Cloud Shell  
+machine is ephemeral and no system-wide change will persist beyond session end. 
+
+To suppress this warning, create an empty ~/.cloudshell/no-apt-get-warning file.
+The command will automatically proceed in 5 seconds or on any key. 
+
+Visit https://cloud.google.com/shell/help for more information.                 
+********************************************************************************
+********************************************************************************
+You are running apt-get inside of Cloud Shell. Note that your Cloud Shell  
+machine is ephemeral and no system-wide change will persist beyond session end. 
+
+To suppress this warning, create an empty ~/.cloudshell/no-apt-get-warning file.
+The command will automatically proceed in 5 seconds or on any key. 
+
+Visit https://cloud.google.com/shell/help for more information.                 
+********************************************************************************
+debconf: delaying package configuration, since apt-utils is not installed
+Selecting previously unselected package shellcheck.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 123674 files and directories currently installed.)
+Preparing to unpack .../shellcheck_0.9.0-1_amd64.deb ...
+Unpacking shellcheck (0.9.0-1) ...
+Setting up shellcheck (0.9.0-1) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for runit (2.1.2-59ubuntu1) ...
+cloud-shell-setup: OK
+deploy/cloud-shell-deploy.sh \
+	--sha "be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc" \
+	--environment "staging" \
+	 \
+	 \
+	--preflight-only
+deployment intent:
+  environment: staging
+  sha: be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc
+  target: portfolio-manager-485109/us-central1-a/titan-compiler-vm
+  service: snap-log-forwarder-staging
+  install: /opt/snap-staging/snap-log-forwarder
+  environment file: /etc/default/snap-log-forwarder-staging
+[1/6] Checking GCP/IAP access and runtime service preconditions...
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+Warning: Permanently added 'portfolio-manager-485109-us-central1-a-titan-compiler-vm' (ED25519) to the list of known hosts.
+preflight: PASS install_dir (actual=/opt/snap-staging)
+preflight: PASS lock_dir (actual=/run/lock/snap-deploy)
+preflight: PASS exec_start (actual=/opt/snap-staging/snap-log-forwarder)
+preflight: PASS environment_file (actual=/etc/default/snap-log-forwarder-staging)
+preflight: PASS kill_signal (actual=2)
+preflight: PASS stop_timeout (actual=45s)
+preflight: PASS sudo_writable (actual=/opt/snap-staging)
+preflight: INFO active_state (actual=inactive)
+preflight: INFO checkpoint (path=/var/lib/snap-staging/checkpoints.json meta=122:1796871890)
+preflight-only: all checks passed; runtime VM was not changed
+local evidence: /tmp/snap-cloud-shell-deploy.dfGIhVYy
+cloud-shell-deploy: completed; local evidence retained at /tmp/snap-cloud-shell-deploy.dfGIhVYy
+make[1]: Leaving directory '/home/clydemoreno/snap-log-forwarder'

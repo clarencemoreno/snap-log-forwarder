@@ -1,0 +1,23 @@
+Using private SSH key [/home/clydemoreno/.ssh/google_compute_engine] to log in.
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+TimeoutStopUSec=45s
+ExecStart={ path=/opt/snap-staging/snap-log-forwarder ; argv[]=/opt/snap-staging/snap-log-forwarder ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)
+KillSignal=2
+# snap-log-forwarder-staging staging configuration (provisioned skeleton).
+# GCP sink contract — authenticates via the GCE metadata server (instance
+# identity). Do not add CLOUD_LOG_API_URL, CLOUD_LOG_API_KEY, or any secret.
+SINK_PROVIDER=gcp
+SOURCE_PATHS=<redacted>
+GCL_PROJECT_ID=<redacted>
+GCL_LOG_NAME=snap-log-forwarder-staging
+CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
+STARTUP_POLICY=backfill
+/opt/snap-staging:
+total 12600
+-rwxr-xr-x 1 root root 6449992 Dec 10 03:04 snap-log-forwarder
+-rwxr-xr-x 1 root root 6449992 Dec 10 03:03 snap-log-forwarder.prev

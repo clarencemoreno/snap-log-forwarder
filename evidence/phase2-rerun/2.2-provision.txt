@@ -1,0 +1,19 @@
+Using private SSH key [/home/clydemoreno/.ssh/google_compute_engine] to log in.
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+From https://github.com/clarencemoreno/snap-log-forwarder
+   b20b9a0..a4308a1  main       -> origin/main
+Updating b20b9a0..a4308a1
+Fast-forward
+ deploy/phase2-rerun.sh | 4 ++--
+ deploy/provision.sh    | 0
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+ mode change 100644 => 100755 deploy/provision.sh
+provision: env file /etc/default/snap-log-forwarder-staging already present and conforms to the contract (left untouched)
+provision: toolchain ready: cargo 1.99.0 (5f94df478 2026-08-27)
+provision: tmpfiles conf /etc/tmpfiles.d/snap-deploy.conf already present with the expected rule (left untouched)
+provision: unit already present: /etc/systemd/system/snap-log-forwarder-staging.service (left untouched)
+provision: done. Next: configure the GCP Logging sink and JSONL sources in /etc/default/snap-log-forwarder-staging, then run the staging deploy.

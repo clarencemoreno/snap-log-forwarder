@@ -1,0 +1,12 @@
+Using private SSH key [/home/clydemoreno/.ssh/google_compute_engine] to log in.
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+SINK_PROVIDER=gcp
+SOURCE_PATHS=/var/lib/snap-staging/incoming/app.jsonl
+GCL_PROJECT_ID=portfolio-manager-485109
+GCL_LOG_NAME=snap-log-forwarder-staging
+CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json
+STARTUP_POLICY=backfill

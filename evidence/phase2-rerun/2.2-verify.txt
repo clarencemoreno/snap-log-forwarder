@@ -1,0 +1,14 @@
+Using private SSH key [/home/clydemoreno/.ssh/google_compute_engine] to log in.
+WARNING: 
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+drwxr-xr-x 2 root root 4096 Dec 10 03:04 /opt/snap-staging
+600 /etc/default/snap-log-forwarder-staging
+SINK_PROVIDER=gcp
+GCL_LOG_NAME=snap-log-forwarder-staging
+STARTUP_POLICY=backfill
+inactive
+service not started (expected)
+d /run/lock/snap-deploy 0755 root root -
