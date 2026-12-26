@@ -439,6 +439,13 @@ sudo -n systemd-run \
   die "failed to schedule staging VM auto-stop"
 }
 
+# Fail fast on a missing pre-authorized SSH key before any lifecycle
+# mutation (reservation, VM start, auto-stop loop). remote_run also
+# checks, but only after the VM is already running.
+_key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+[ -r "$_key_file" ] || die "pre-authorized SSH key not found at $_key_file (set SNAP_SSH_KEY_FILE, e.g. \$HOME/.ssh/google_compute_engine); refusing to let gcloud publish a key"
+unset _key_file
+
 if [ "$ENVIRONMENT" = staging ] && [ "$PREFLIGHT_ONLY" = 0 ]; then
   if [ "$DRY_RUN_ONLY" = 1 ]; then
     status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
