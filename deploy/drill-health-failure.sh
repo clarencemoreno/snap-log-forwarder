@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# 2.8 forced health-failure drill (staging only).
+#
+# Orchestrates, as separate logged steps with per-step exit codes:
+#   1. preconditions (clean tree on main, VM TERMINATED, helper present)
+#   2. acquire reservation (--app snap, 900s)
+#   3. start titan-compiler-vm
+#   4. direct deploy.sh with HEALTH_CHECK_CMD='false' — expect non-zero
+#      exit and INSTALL_RESULT rollback=restored
+#   5. stop VM, confirm TERMINATED, release exact run-id/generation
+#   6. restore via make deploy-cloud-shell-staging-main (wrapper owns
+#      its own reservation; operator confirms DEPLOY promptly)
+#   7. evidence summary
+#
+# Fail-closed: on error after acquiring, the trap stops the VM and
+# releases the reservation with the exact identity. The reservation is
+# never force-released.
+set -uo pipefail
+
+GCP_PROJECT="${GCP_PROJECT:-portfolio-manager-485109}"
+GCP_ZONE="${GCP_ZONE:-us-central1-a}"
+TARGET_INSTANCE="titan-compiler-vm"
+STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-evidence/phase2-rerun}"
+LOG_FILE="$EVIDENCE_DIR/2.8-health-failure-drill.log"
+DRILL_EXIT=""
+RESTORE_EXIT=""
+INSTALL_RESULT=""
+RESERVATION_RUN_ID=""
+RESERVATION_GENERATION=""
+RESERVATION_HELD=0
+
+mkdir -p "$EVIDENCE_DIR"
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
+die() { log "drill: $*"; exit 2; }
+
+cleanup_on_error() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$RESERVATION_HELD" = 1 ]; then
+    log "drill: error (rc=$rc); fail-closed cleanup: stopping VM and releasing reservation"
+    gcloud compute instances stop "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 || true
+    python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+      --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
+      >>"$LOG_FILE" 2>&1 || log "drill: cleanup release failed; reservation retained for manual exact-identity release"
+  fi
+}
+trap cleanup_on_error EXIT
+
+# --- Step 1: preconditions -------------------------------------------------
+log "[1/7] Preconditions"
+[ -n "${SNAP_SSH_KEY_FILE:-}" ] && [ -r "$SNAP_SSH_KEY_FILE" ] \
+  || die "SNAP_SSH_KEY_FILE must point at a readable pre-authorized key"
+[ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required by the inner deploy"
+git diff --quiet && git diff --cached --quiet \
+  || die "working tree is not clean"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
+  || die "HEAD is not origin/main; pull first"
+if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
+  for _candidate in \
+    "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
+    "$HOME/code/titan-infra/scripts/compiler_vm_reservation.py" \
+    "$HOME/projects/titan-infra/scripts/compiler_vm_reservation.py"; do
+    [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
+  done
+fi
+[ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
+  || die "COMPILER_VM_RESERVATION_HELPER not found; clone Titan-Infra first"
+VM_STATUS="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)')" \
+  || die "cannot inspect staging VM"
+[ "$VM_STATUS" = "TERMINATED" ] || die "staging VM is $VM_STATUS, expected TERMINATED"
+log "[OK] preconditions: clean main, VM TERMINATED, helper=$COMPILER_VM_RESERVATION_HELPER"
+
+# --- Step 2: acquire reservation -------------------------------------------
+log "[2/7] Acquiring reservation (--app snap)"
+IDENTITY="$(python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap \
+  --seconds "$STAGING_AUTO_STOP_SECS")" \
+  || die "reservation unavailable; no lifecycle mutation attempted"
+read -r RESERVATION_RUN_ID RESERVATION_GENERATION <<<"$IDENTITY"
+[[ "$RESERVATION_RUN_ID" =~ ^[0-9a-f]{32}$ && "$RESERVATION_GENERATION" =~ ^[1-9][0-9]*$ ]] \
+  || die "invalid reservation identity: $IDENTITY"
+RESERVATION_HELD=1
+log "[OK] reservation run_id=$RESERVATION_RUN_ID generation=$RESERVATION_GENERATION"
+
+# --- Step 3: start VM -------------------------------------------------------
+log "[3/7] Starting staging VM"
+gcloud compute instances start "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
+  || die "VM start failed"
+log "[OK] VM started"
+
+# --- Step 4: forced health-failure drill -----------------------------------
+log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false' (expect non-zero + rollback=restored)"
+SHA="$(git rev-parse HEAD)"
+set +e
+SSH_TRANSPORT=gcp_iap GCP_PROJECT="$GCP_PROJECT" GCP_ZONE="$GCP_ZONE" \
+  TRADER_HOST="$TARGET_INSTANCE" SERVICE_NAME=snap-log-forwarder-staging \
+  INSTALL_DIR=/opt/snap-staging BINARY_NAME=snap-log-forwarder \
+  HEALTH_CHECK_CMD='false' HEALTH_CHECK_SECS=5 \
+  ./deploy/deploy.sh "$SHA" >>"$LOG_FILE" 2>&1
+DRILL_EXIT=$?
+set -e
+INSTALL_RESULT="$(grep -E '^INSTALL_RESULT rollback=(restored|failed|first_install_stopped|none)$' "$LOG_FILE" | tail -n 1 || true)"
+log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT"
+[ "$DRILL_EXIT" -ne 0 ] || die "drill unexpectedly succeeded; health failure was not injected"
+[ "$INSTALL_RESULT" = "INSTALL_RESULT rollback=restored" ] \
+  || die "expected rollback=restored, got: ${INSTALL_RESULT:-<none>}"
+log "[OK] forced health failure rolled back as expected"
+
+# --- Step 5: stop, confirm TERMINATED, release ------------------------------
+log "[5/7] Stopping VM and releasing reservation"
+gcloud compute instances stop "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
+  || die "VM stop failed"
+for _ in $(seq 1 24); do
+  [ "$(gcloud compute instances describe "$TARGET_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)" = "TERMINATED" ] \
+    && break
+  sleep 5
+done
+[ "$(gcloud compute instances describe "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)')" = "TERMINATED" ] \
+  || die "VM did not reach TERMINATED; reservation retained"
+python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+  --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" >>"$LOG_FILE" 2>&1 \
+  || die "reservation release failed"
+RESERVATION_HELD=0
+log "[OK] VM TERMINATED, reservation released"
+
+# --- Step 6: restore via the wrapper ----------------------------------------
+log "[6/7] Restoring via make deploy-cloud-shell-staging-main (confirm DEPLOY promptly)"
+set +e
+make deploy-cloud-shell-staging-main >>"$LOG_FILE" 2>&1
+RESTORE_EXIT=$?
+set -e
+log "RESTORE_EXIT=$RESTORE_EXIT"
+[ "$RESTORE_EXIT" -eq 0 ] || die "restore deploy failed; see $LOG_FILE"
+
+# --- Step 7: summary ---------------------------------------------------------
+log "[7/7] Summary"
+log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT RESTORE_EXIT=$RESTORE_EXIT"
+log "evidence: $LOG_FILE"
+log "[OK] 2.8 drill complete"

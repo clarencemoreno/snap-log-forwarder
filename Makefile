@@ -1,4 +1,4 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
+.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main drill-health-failure-staging run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -57,7 +57,7 @@ bootstrap:
 # Lint the deploy scripts (syntax + shellcheck when available).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint: bootstrap
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
+	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/drill-health-failure.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh; do \
 		bash -n "$$f" || exit 1; \
 		shellcheck -S warning -x "$$f" || exit 1; \
 	done
@@ -103,6 +103,13 @@ deploy-cloud-shell-staging-main:
 	@SHA="$$(git rev-parse origin/main)" && \
 		deploy/setup-cloud-shell.sh && \
 		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment staging
+
+# 2.8 forced health-failure drill (staging only, one-off acceptance).
+# Orchestrates acquire -> direct deploy.sh with HEALTH_CHECK_CMD='false'
+# -> stop/release -> restore via deploy-cloud-shell-staging-main.
+# Requires both SNAP_SSH exports; confirm DEPLOY promptly in step 6.
+drill-health-failure-staging:
+	@deploy/drill-health-failure.sh
 
 # Deploy origin/main to the production VM. The wrapper still requires an
 # evidence bucket and the interactive DEPLOY confirmation.
