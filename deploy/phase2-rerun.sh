@@ -52,7 +52,7 @@ require_ssh_user() {
     local account
     account="$(gcloud config get-value account 2>/dev/null || true)"
     if [ -n "$account" ]; then
-      SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
+      export SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
       echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
     fi
   fi
@@ -117,7 +117,7 @@ cmd_provision() {
   # The VM has no checkout yet (home is /home/<os-login-user>); clone
   # once, then pull, then provision from the VM's own checkout.
   remote 2.2-provision.txt \
-    "cd ~ && { [ -d snap-log-forwarder ] || git clone https://github.com/clarencemoreno/snap-log-forwarder.git; } && cd snap-log-forwarder && git pull --ff-only && GCL_PROJECT_ID=$GCL_PROJECT_ID ./deploy/provision.sh"
+    "cd ~ && { [ -d snap-log-forwarder ] || git clone https://github.com/clarencemoreno/snap-log-forwarder.git; } && cd snap-log-forwarder && git pull --ff-only && GCL_PROJECT_ID=$GCL_PROJECT_ID bash ./deploy/provision.sh"
 }
 
 cmd_verify() {
