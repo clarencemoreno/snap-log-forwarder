@@ -325,17 +325,21 @@ remote_run() {
     --local-host-port="127.0.0.1:$port" &
   tunnel_pid=$!
   tries=0
-  while [ "$tries" -lt 40 ]; do
+  while [ "$tries" -lt 120 ]; do
     if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then
       break
     fi
     tries=$((tries + 1))
     sleep 0.25
   done
-  if [ "$tries" -ge 40 ]; then
+  if [ "$tries" -ge 120 ]; then
     kill "$tunnel_pid" 2>/dev/null || true
     wait "$tunnel_pid" 2>/dev/null || true
-    die "IAP tunnel to $TARGET_INSTANCE did not become ready"
+    # Return failure, not die: callers such as schedule_staging_auto_stop
+    # retry while the VM finishes booting; a hard exit here would burn
+    # the whole retry budget on the first attempt.
+    echo "cloud-shell-deploy: IAP tunnel to $TARGET_INSTANCE did not become ready" >&2
+    return 1
   fi
   local ssh_user
   ssh_user="${SNAP_SSH_USER:-}"
