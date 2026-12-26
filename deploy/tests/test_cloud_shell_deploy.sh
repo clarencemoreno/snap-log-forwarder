@@ -265,12 +265,16 @@ grep -Fq "operator@127.0.0.1" "$TEST_ROOT/ssh-calls"
 PASS=$((PASS + 1))
 echo "ok preflight-only uses explicit SSH user and stable HostKeyAlias"
 
-check_failure "SNAP_SSH_USER is required" \
-  "IAP transport refuses to guess the SSH user from the account email" \
-  env -u SNAP_SSH_USER PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
-  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+: >"$TEST_ROOT/ssh-calls"
+env -u SNAP_SSH_USER PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
+  >"$TEST_ROOT/preflight-derived-user.out" 2>&1 \
+  || { cat "$TEST_ROOT/preflight-derived-user.out"; exit 1; }
+grep -Fq "SNAP_SSH_USER unset; derived from account (operator_example_com)" "$TEST_ROOT/preflight-derived-user.out"
+grep -Fq "operator_example_com@127.0.0.1" "$TEST_ROOT/ssh-calls"
 PASS=$((PASS + 1))
-echo "ok preflight-only with evidence bucket uploads nothing and publishes no key"
+echo "ok preflight-only defaults SNAP_SSH_USER from the active account"
 
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "preflight-only: FAILED" \
