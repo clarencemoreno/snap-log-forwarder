@@ -184,16 +184,23 @@ RESERVATION_GENERATION=""
 EVIDENCE_PERSISTED=0
 MANIFEST=""
 BUILD_DIR=""
-# Poll until the VM reports TERMINATED (bounded). finish() must not
-# release the reservation until shutdown is confirmed (task 2.5d).
+# Poll until the VM reports TERMINATED (bounded by wall clock). finish()
+# must not release the reservation until shutdown is confirmed (task
+# 2.5d). Each describe call is itself bounded so a hung call cannot
+# defeat the overall timeout, and a nonzero describe exit never counts
+# as a confirmed state.
 wait_for_terminated() {
-  local waited=0 status
-  while [ "$waited" -lt "${STAGING_STOP_TIMEOUT_SECS:-120}" ]; do
-    status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
-      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
-    [ "$status" = TERMINATED ] && return 0
+  local start=$SECONDS status rc
+  while [ $((SECONDS - start)) -lt "${STAGING_STOP_TIMEOUT_SECS:-120}" ]; do
+    if command -v timeout >/dev/null 2>&1; then
+      status="$(timeout "${STAGING_STOP_POLL_SECS:-5}" gcloud compute instances describe "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
+    else
+      status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
+    fi
+    [ "$rc" -eq 0 ] && [ "$status" = TERMINATED ] && return 0
     sleep "${STAGING_STOP_POLL_SECS:-5}"
-    waited=$((waited + STAGING_STOP_POLL_SECS))
   done
   return 1
 }

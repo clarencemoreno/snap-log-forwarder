@@ -55,11 +55,11 @@ case "$*" in
   "config get-value project") echo portfolio-manager-485109 ;;
   "compute instances describe "*) 
     if [ -f "$TEST_ROOT/stopped" ]; then
-      if [ "${FAKE_STOP_NEVER:-0}" = 1 ]; then echo RUNNING; exit 0; fi
+      if [ "${FAKE_STOP_NEVER:-0}" = 1 ]; then echo "describe-status:RUNNING" >>"$TEST_ROOT/events"; echo RUNNING; exit 0; fi
       if [ "${FAKE_STOP_POLL:-0}" = 1 ]; then
         _n=$(cat "$TEST_ROOT/describe-count" 2>/dev/null || echo 0); _n=$((_n + 1))
         printf '%s' "$_n" > "$TEST_ROOT/describe-count"
-        if [ "$_n" -lt 2 ]; then echo RUNNING; else echo TERMINATED; fi
+        if [ "$_n" -lt 2 ]; then echo "describe-status:RUNNING" >>"$TEST_ROOT/events"; echo RUNNING; else echo "describe-status:TERMINATED" >>"$TEST_ROOT/events"; echo TERMINATED; fi
         exit 0
       fi
     fi
@@ -421,12 +421,14 @@ printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   FAKE_VM_STATUS=TERMINATED FAKE_STOP_POLL=1 STAGING_STOP_POLL_SECS=1 \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging >"$TEST_ROOT/poll.out" 2>&1 \
   || { cat "$TEST_ROOT/poll.out"; exit 1; }
-python3 - "$TEST_ROOT/events" <<'PYPOLL'
+python3 - "$TEST_ROOT/events" "$TEST_ROOT/describe-count" <<'PYPOLL'
 import sys
 from pathlib import Path
 lines = Path(sys.argv[1]).read_text().splitlines()
 idx = lambda prefix: next(i for i, line in enumerate(lines) if line.startswith(prefix))
-assert idx("gcloud compute instances stop") < idx("guard release"), "release before TERMINATED poll"
+assert idx("gcloud compute instances stop") < idx("describe-status:RUNNING"), "no post-stop poll"
+assert idx("describe-status:TERMINATED") < idx("guard release"), "release before TERMINATED observed"
+assert int(Path(sys.argv[2]).read_text()) >= 2, "expected at least two post-stop describe polls"
 PYPOLL
 PASS=$((PASS + 1))
 echo "ok finish() polls TERMINATED before releasing reservation"
