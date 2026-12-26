@@ -37,9 +37,8 @@ On the **invoking host** (Google Cloud Shell; `titan-compiler-vm` is the staging
   Direct SSH is firewalled off — only `35.235.240.0/20` (IAP) may
   reach port 22. `TRADER_HOST` is the bare GCE **instance name** (not
   `user@host`); `GCP_PROJECT` + `GCP_ZONE` are required, and
-  `SNAP_SSH_USER` must be set to the pre-authorized POSIX username
-  (OS Login usernames are not the email prefix; the wrapper refuses
-  to guess).
+  `SNAP_SSH_USER` defaults to the OS Login username derived from the
+  active account (export to override).
 - No deploy credentials live in this repo.
 - `shellcheck` installed (`make deploy-lint` must pass). On a Google Cloud
   Shell, run `make cloud-shell-setup` once (or let `make deploy-cloud-shell`
