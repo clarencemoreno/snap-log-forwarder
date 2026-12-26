@@ -28,7 +28,6 @@ RESTORE_EXIT=""
 INSTALL_RESULT=""
 RESERVATION_RUN_ID=""
 RESERVATION_GENERATION=""
-VM_STARTED=0
 RESERVATION_HELD=0
 
 mkdir -p "$EVIDENCE_DIR"
@@ -89,7 +88,6 @@ log "[3/7] Starting staging VM"
 gcloud compute instances start "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
   || die "VM start failed"
-VM_STARTED=1
 log "[OK] VM started"
 
 # --- Step 4: forced health-failure drill -----------------------------------
@@ -128,7 +126,6 @@ python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
   --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" >>"$LOG_FILE" 2>&1 \
   || die "reservation release failed"
 RESERVATION_HELD=0
-VM_STARTED=0
 log "[OK] VM TERMINATED, reservation released"
 
 # --- Step 6: restore via the wrapper ----------------------------------------
