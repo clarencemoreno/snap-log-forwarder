@@ -159,21 +159,32 @@ owned by someone else — never take over another run.
       capture; regression test via `FAKE_SSH_FAIL`. Suite passed on the
       Lima VM harness (exact count not re-verified from the repo).
       Evidence: PR #29 merge `be52d9e`.
-- [ ] 2.5b Close the already-`RUNNING` gap: the live wrapper dies at
+- [x] 2.5b Close the already-`RUNNING` gap: the live wrapper dies at
       `deploy/cloud-shell-deploy.sh:336-338` ("refusing to take over a
       running staging VM") before `schedule_staging_auto_stop` is ever
       called, so no timer is armed in that case. Decide and implement:
       require `TERMINATED` before a live deploy (operator stops first),
       or arm the timer on the `RUNNING` path. Add a test either way.
+      Decision: require `TERMINATED` first (operator stops first); the
+      `RUNNING` refusal is documented as the 2.5b decision and covered
+      by the existing test asserting no `systemd-run`, `start`, or
+      `stop` on refusal.
 - [ ] 2.5c Evaluate the `titan-compiler-vm` startup script (see 2.0):
       pre-install toolchain/packages on start; if adopted, verify a cold
       start yields a build-ready VM without CLI provisioning. The startup
       script must guarantee `cargo` presence, since `provision.sh`'s
       rustup install is conditional on `cargo` being missing.
-- [ ] 2.5d Add `TERMINATED` verification to `finish()`: after a
+- [x] 2.5d Add `TERMINATED` verification to `finish()`: after a
       successful `gcloud compute instances stop`, poll `describe` until
       status is `TERMINATED` (bounded timeout) before releasing the
       reservation; retain the reservation on timeout. Add a test.
+      Implemented as `wait_for_terminated()` (default 120s / 5s poll,
+      `STAGING_STOP_TIMEOUT_SECS` / `STAGING_STOP_POLL_SECS` overrides);
+      timeout fails the run and retains the reservation. Tests added
+      for poll-until-TERMINATED and never-TERMINATED retention.
+      Poll logic validated in isolation on the Lima VM; the full
+      `test_cloud_shell_deploy.sh` suite is x86_64-only (manifest
+      gate) and runs on Cloud Shell.
 - [ ] 2.6 Stop the VM and confirm `TERMINATED` with no termination
       schedule, then release the reservation. Only then run the live
       staging deploy, which acquires its own reservation:

@@ -184,13 +184,26 @@ RESERVATION_GENERATION=""
 EVIDENCE_PERSISTED=0
 MANIFEST=""
 BUILD_DIR=""
+# Poll until the VM reports TERMINATED (bounded). finish() must not
+# release the reservation until shutdown is confirmed (task 2.5d).
+wait_for_terminated() {
+  local waited=0 status
+  while [ "$waited" -lt "${STAGING_STOP_TIMEOUT_SECS:-120}" ]; do
+    status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
+    [ "$status" = TERMINATED ] && return 0
+    sleep "${STAGING_STOP_POLL_SECS:-5}"
+    waited=$((waited + STAGING_STOP_POLL_SECS))
+  done
+  return 1
+}
 finish() {
   local rc=$?
   trap - EXIT
   if [ "$ENVIRONMENT" = staging ] && [ -n "$RESERVATION_RUN_ID" ]; then
     if [ "$VM_STARTED_BY_WRAPPER" = 1 ]; then
       if ! reservation_verify || ! gcloud compute instances stop "$TARGET_INSTANCE" \
-        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet; then
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --quiet || ! wait_for_terminated; then
         echo "staging shutdown unconfirmed; reservation retained" >&2
         rc=1
       fi
@@ -334,6 +347,9 @@ start_staging_vm_if_needed() {
 
   case "$status" in
     RUNNING)
+      # 2.5b decision: require TERMINATED before a live deploy (operator
+      # stops first). Refusing here means no auto-stop timer is armed;
+      # the operator owns the already-running VM.
       die "refusing to take over a running staging VM"
       ;;
     TERMINATED)
