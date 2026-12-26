@@ -19,6 +19,11 @@ PREFLIGHT_ONLY=0
 
 die() {
   echo "cloud-shell-deploy: $*" >&2
+  # Also write directly to the evidence log: the tee process substitution
+  # is asynchronous and can drop the last lines on exit.
+  if [ -n "${LOG_FILE:-}" ]; then
+    printf 'cloud-shell-deploy: %s\n' "$*" >>"$LOG_FILE" 2>/dev/null || true
+  fi
   exit 2
 }
 
@@ -407,7 +412,8 @@ start_staging_vm_if_needed() {
 }
 
 schedule_staging_auto_stop() {
-  local waited=0
+  local waited=0 attempt_out
+  attempt_out="$(mktemp)"
   while [ "$waited" -lt 120 ]; do
     reservation_verify || die "compiler VM reservation ownership lost"
     if remote_run "
@@ -417,13 +423,19 @@ sudo -n systemd-run \
   --on-active=${STAGING_AUTO_STOP_SECS}s \
   --timer-property=AccuracySec=1s \
   /usr/bin/systemctl poweroff
-" 2>/dev/null; then
+" >"$attempt_out" 2>&1; then
       echo "[OK] Staging VM auto-stop scheduled for ${STAGING_AUTO_STOP_SECS}s"
+      rm -f "$attempt_out"
       return 0
     fi
+    # Keep the last attempt's output for the final failure report
+    # instead of discarding it.
     sleep 5
     waited=$((waited + 5))
   done
+  echo "last auto-stop attempt output:" >&2
+  cat "$attempt_out" >&2
+  rm -f "$attempt_out"
   die "failed to schedule staging VM auto-stop"
 }
 
