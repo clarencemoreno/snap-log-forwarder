@@ -297,11 +297,33 @@ export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemor
 make drill-health-failure-staging
 ```
 
-It acquires the reservation (`--app snap`), starts the VM, runs
-`deploy.sh` directly with `HEALTH_CHECK_CMD='false'` (expect
-non-zero exit + `rollback=restored`), stops/releases, then restores
-via `make deploy-cloud-shell-staging-main` (confirm `DEPLOY`
-promptly). Evidence: `evidence/phase2-rerun/2.8-health-failure-drill.log`.
+It acquires the reservation (`--app snap`), starts the VM, resolves
+staging config from the unit's effective `EnvironmentFiles` (never a
+hardcoded env path or the VM project), runs `deploy.sh` directly with
+`HEALTH_CHECK_CMD='false'`, then verifies forwarding resumed with a
+canary appended as the service UID to the configured source (exact
+Cloud Logging record + checkpoint reaching the canary's end byte),
+then stops/releases. Evidence goes to a private `mktemp -d`
+directory under `evidence/phase2-rerun/2.8-drill.XXXXXX/` (drill log
+`drill.log`, deploy transcript `deploy.log`).
+
+Pass criteria (all required, parsed only from this run's transcript):
+
+- deploy exit non-zero, exact `install: health check failed for
+  sha=<SHA>`, and `INSTALL_RESULT rollback=restored`
+- service `ActiveState=active` with numeric nonzero `MainPID` before
+  and after; SHA-256 of `/proc/<MainPID>/exe` identical before/after
+- canary ID (reservation run ID + random suffix) present in the
+  staging project's log, and the checkpoint for the exact
+  `st_dev:st_ino` source reaches the canary's end byte
+- VM `TERMINATED`, termination time and max run duration both
+  absent, reservation released with the exact run ID/generation
+
+Fail-closed cleanup: the lease is re-verified before every
+lifecycle/scheduling mutation, including the error trap. If stop,
+TERMINATED confirmation, scheduling clear, or release is uncertain,
+the reservation is **retained** — do not force-release; reconcile
+with the exact run ID/generation from the drill log first.
 Debug fallback: run those steps manually in the same order — never
 hold the drill reservation while invoking the wrapper, which
 acquires its own.
