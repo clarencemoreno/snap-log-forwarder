@@ -206,13 +206,17 @@ owned by someone else — never take over another run.
       appended to `/var/lib/snap-staging/incoming/app.jsonl`; checkpoint
       advanced 122→123, [6/6] Cloud Logging record observed, DEPLOY_EXIT=0.
       Evidence: `gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/d229529f1536fc757e5fafb2cd27115c298e6641/20261226T094807Z`.
-- [ ] 2.7 Prove delivery with a canary: once the running PID digest
+- [x] 2.7 Prove delivery with a canary: once the running PID digest
       matches the manifest, append a uniquely identified harmless synthetic
       JSONL record through an approved watched source. Query the expected
       project/log/source for that exact ID with bounded polling; capture
       its delivery and the relevant source checkpoint offset reaching or
       passing the canary's end position. A log newer than `DEPLOYED_AT` or
       a checkpoint size/mtime change alone is not sufficient.
+      Done: baked-in [6/6] canary on SHA `74655ed587bd2c821d54a5294c1edbbcffd69548`;
+      exact `canary_id` `snap-deploy-canary-74655ed587bd2c821d54a5294c1edbbcffd69548-1798280615`
+      observed in Cloud Logging, checkpoint advanced 123:1798278402 → 123:1798280622,
+      DEPLOY_EXIT=0. Evidence: `gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/74655ed587bd2c821d54a5294c1edbbcffd69548/20261226T102516Z`.
 - [ ] 2.8 Forced health-failure drill on staging, inside an owned
       reservation session: inject the failure by running `deploy.sh`
       directly with a failing `HEALTH_CHECK_CMD` (the wrapper does not
