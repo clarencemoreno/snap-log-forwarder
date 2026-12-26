@@ -671,7 +671,22 @@ done
 [ "$LOG_SEEN" = 1 ] \
   || die "no Cloud Logging record for canary $CANARY_ID appeared within ${VERIFY_TIMEOUT_SECS}s"
 
-echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID)"
+# Require the checkpoint to have advanced past the pre-deploy capture:
+# delivery of the canary must be reflected in the source checkpoint,
+# not just in Cloud Logging.
+POST_CANARY_CHECKPOINT="$(
+  remote_run "
+set -eu
+CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
+case \"\$CHECKPOINT_PATH\" in
+  /*) stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true;;
+esac
+" || true
+)"
+[ -n "$POST_CANARY_CHECKPOINT" ] && [ "$POST_CANARY_CHECKPOINT" != "$PRE_DEPLOY_CHECKPOINT_META" ] \
+  || die "checkpoint did not advance after canary $CANARY_ID (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT)"
+
+echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID, checkpoint $POST_CANARY_CHECKPOINT)"
 if [ "$ENVIRONMENT" = staging ]; then
   echo "[OK] Deployment checks complete; finalizing owned VM lifecycle and evidence"
 else
