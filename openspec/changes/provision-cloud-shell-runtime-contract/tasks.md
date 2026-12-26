@@ -307,3 +307,14 @@ owned by someone else — never take over another run.
 - [ ] 5.3 Update `docs/deploy-runbook.md` and `HANDOFF.md` with the
       provisioning/migration sequence and the accepted SHAs.
 - [ ] 5.4 Archive this change only after Phases 2 and 4 are evidenced.
+
+## 6. Next version (follow-ups)
+
+- [ ] 6.1 Remove the interactive `Type DEPLOY to continue` confirmation
+      prompt from `deploy/cloud-shell-deploy.sh` (see
+      `docs/tech-debt.md`). Staging relies on explicit target
+      invocation plus the dry-run summary; if a guard is still wanted
+      for non-staging, use an explicit `--yes` flag or
+      `SNAP_DEPLOY_CONFIRM=1` env opt-in instead of an interactive
+      prompt. Update tests and the deploy runbook; do not weaken the
+      ancestry, reservation, or evidence gates.
