@@ -7,9 +7,8 @@
 #   3. start titan-compiler-vm
 #   4. direct deploy.sh with HEALTH_CHECK_CMD='false' — expect non-zero
 #      exit and INSTALL_RESULT rollback=restored
-#   5. stop VM, confirm TERMINATED, release exact run-id/generation
-#   6. restore via make deploy-cloud-shell-staging-main (wrapper owns
-#      its own reservation; operator confirms DEPLOY promptly)
+#   5. verify forwarding resumed under the same reservation (canary)
+#   6. stop VM, confirm TERMINATED, release exact run-id/generation
 #   7. evidence summary
 #
 # Fail-closed: on error after acquiring, the trap stops the VM and
@@ -24,7 +23,6 @@ STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-evidence/phase2-rerun}"
 LOG_FILE="$EVIDENCE_DIR/2.8-health-failure-drill.log"
 DRILL_EXIT=""
-RESTORE_EXIT=""
 INSTALL_RESULT=""
 RESERVATION_RUN_ID=""
 RESERVATION_GENERATION=""
@@ -60,6 +58,8 @@ trap cleanup_on_error EXIT
 
 # --- Step 1: preconditions -------------------------------------------------
 log "[1/7] Preconditions"
+[ "$GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE" = "portfolio-manager-485109/us-central1-a/titan-compiler-vm" ] \
+  || die "drill only supports the canonical shared compiler VM"
 [ -n "${SNAP_SSH_KEY_FILE:-}" ] && [ -r "$SNAP_SSH_KEY_FILE" ] \
   || die "SNAP_SSH_KEY_FILE must point at a readable pre-authorized key"
 [ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required by the inner deploy"
@@ -96,6 +96,12 @@ log "[OK] reservation run_id=$RESERVATION_RUN_ID generation=$RESERVATION_GENERAT
 
 # --- Step 3: start VM -------------------------------------------------------
 log "[3/7] Starting staging VM"
+remote_assert() { # remote_assert <command> — run via IAP SSH as SNAP_SSH_USER
+  gcloud compute ssh "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --user="$SNAP_SSH_USER" --tunnel-through-iap \
+    --ssh-flag="-i $SNAP_SSH_KEY_FILE" --ssh-flag="-o IdentitiesOnly=yes" \
+    --ssh-flag="-o BatchMode=yes" --command="$1" 2>>"$LOG_FILE"
+}
 python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
   --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
   >>"$LOG_FILE" 2>&1 || die "reservation ownership lost before VM start"
@@ -103,13 +109,8 @@ gcloud compute instances start "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
   || die "VM start failed"
 log "[OK] VM started"
-
-remote_assert() { # remote_assert <command> — run via IAP SSH as SNAP_SSH_USER
-  gcloud compute ssh "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
-    --user="$SNAP_SSH_USER" --tunnel-through-iap \
-    --ssh-flag="-i $SNAP_SSH_KEY_FILE" --ssh-flag="-o IdentitiesOnly=yes" \
-    --ssh-flag="-o BatchMode=yes" --command="$1" 2>>"$LOG_FILE"
-}
+remote_assert 'sudo -n true' || die "IAP user $SNAP_SSH_USER cannot run sudo -n commands"
+log "[OK] IAP user sudo -n verified"
 
 # --- Step 4: forced health-failure drill -----------------------------------
 log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false' (expect non-zero + rollback=restored)"
@@ -118,7 +119,7 @@ PRE_SHA="$(remote_assert "sudo -n sha256sum /opt/snap-staging/snap-log-forwarder
   || die "cannot capture pre-drill live binary checksum"
 [ -n "$PRE_SHA" ] || die "pre-drill live binary checksum is empty"
 log "pre-drill live sha256=$PRE_SHA"
-DRILL_LOG="$EVIDENCE_DIR/2.8-drill-deploy.log"
+DRILL_LOG="$EVIDENCE_DIR/2.8-drill-deploy-$(date -u +%Y%m%dT%H%M%SZ).log"
 set +e
 SSH_TRANSPORT=gcp_iap GCP_PROJECT="$GCP_PROJECT" GCP_ZONE="$GCP_ZONE" \
   TRADER_HOST="$TARGET_INSTANCE" SERVICE_NAME=snap-log-forwarder-staging \
@@ -147,8 +148,26 @@ remote_assert "systemctl is-active --quiet snap-log-forwarder-staging" \
   || die "service not active after rollback"
 log "[OK] forced health failure rolled back: checksum restored ($POST_SHA), service active"
 
-# --- Step 5: stop, confirm TERMINATED, release ------------------------------
-log "[5/7] Stopping VM and releasing reservation"
+# --- Step 5: verify forwarding resumed under the same reservation -----------
+# No second interactive deploy: the rolled-back service must forward a
+# fresh canary line, proving the rollback left a working forwarder.
+log "[5/7] Verifying forwarding resumed (canary under same reservation)"
+CANARY_ID="snap-drill-canary-$(date -u +%s)"
+PRE_META="$(remote_assert "stat -c '%s:%Y' /var/lib/snap-staging/checkpoints.json")" \
+  || die "cannot capture pre-canary checkpoint meta"
+remote_assert "printf '%s\n' '{\"canary_id\":\"$CANARY_ID\",\"level\":\"INFO\",\"msg\":\"drill canary\"}' | sudo -n tee -a /var/lib/snap-staging/incoming/app.jsonl >/dev/null" \
+  || die "cannot append drill canary to watched source"
+FORWARDED=0
+for _ in $(seq 1 12); do
+  _meta="$(remote_assert "stat -c '%s:%Y' /var/lib/snap-staging/checkpoints.json" 2>/dev/null || true)"
+  [ -n "$_meta" ] && [ "$_meta" != "$PRE_META" ] && { FORWARDED=1; break; }
+  sleep 5
+done
+[ "$FORWARDED" = 1 ] || die "checkpoint did not advance after drill canary $CANARY_ID"
+log "[OK] forwarding resumed: checkpoint advanced after canary $CANARY_ID"
+
+# --- Step 6: stop, confirm TERMINATED, release ------------------------------
+log "[6/7] Stopping VM and releasing reservation"
 python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
   --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
   >>"$LOG_FILE" 2>&1 || die "reservation ownership lost before stop; not stopping"
@@ -174,17 +193,8 @@ python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
 RESERVATION_HELD=0
 log "[OK] VM TERMINATED, reservation released"
 
-# --- Step 6: restore via the wrapper ----------------------------------------
-log "[6/7] Restoring via make deploy-cloud-shell-staging-main (confirm DEPLOY promptly)"
-set +e
-make deploy-cloud-shell-staging-main >>"$LOG_FILE" 2>&1
-RESTORE_EXIT=$?
-set -e
-log "RESTORE_EXIT=$RESTORE_EXIT"
-[ "$RESTORE_EXIT" -eq 0 ] || die "restore deploy failed; see $LOG_FILE"
-
 # --- Step 7: summary ---------------------------------------------------------
 log "[7/7] Summary"
-log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT RESTORE_EXIT=$RESTORE_EXIT"
-log "evidence: $LOG_FILE"
+log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT PRE_SHA=$PRE_SHA POST_SHA=$POST_SHA"
+log "evidence: $LOG_FILE (deploy transcript: $DRILL_LOG)"
 log "[OK] 2.8 drill complete"
