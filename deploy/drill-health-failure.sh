@@ -97,6 +97,7 @@ set +e
 SSH_TRANSPORT=gcp_iap GCP_PROJECT="$GCP_PROJECT" GCP_ZONE="$GCP_ZONE" \
   TRADER_HOST="$TARGET_INSTANCE" SERVICE_NAME=snap-log-forwarder-staging \
   INSTALL_DIR=/opt/snap-staging BINARY_NAME=snap-log-forwarder \
+  REMOTE_SUDO='sudo -n' \
   HEALTH_CHECK_CMD='false' HEALTH_CHECK_SECS=5 \
   ./deploy/deploy.sh "$SHA" >>"$LOG_FILE" 2>&1
 DRILL_EXIT=$?
