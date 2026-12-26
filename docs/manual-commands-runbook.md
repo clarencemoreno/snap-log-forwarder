@@ -51,11 +51,13 @@ python3 "$HELPER" release --app snap \
 
 ## SSH user
 
-`SNAP_SSH_USER` defaults to `whoami` — the OS Login identity
-`gcloud compute ssh` uses when connecting without `--user` (the
-POSIX username, not the email prefix). Export it only to override.
-The deploy wrapper still hard-fails without it for `gcp_iap`
-transport; `phase2-rerun.sh` applies the `whoami` default.
+`SNAP_SSH_USER` defaults to the OS Login POSIX username derived from
+the active account (email with `@` and `.` replaced by `_`), the same
+derivation `phase2-rerun.sh` and `cloud-shell-deploy.sh` use. Export
+it only to override. The deploy wrapper fails fast if the
+pre-authorized SSH key is missing; set `SNAP_SSH_KEY_FILE` (e.g.
+`$HOME/.ssh/google_compute_engine`) when the default
+`$HOME/.ssh/id_ed25519` is absent.
 
 ## Phase 2 evidence re-runs
 
@@ -105,5 +107,5 @@ Notes:
 | `COMPILER_VM_RESERVATION_HELPER must point at…` | Helper not found | Clone Titan-Infra; auto-detection covers common locations |
 | `invalid reservation identity` | `verify`/`release` called without `--run-id`/`--generation` | Pass the identity printed by `acquire` |
 | `reservation operation failed (1); lock may be held` | Reservation still held from a failed run | `verify` with the old identity; release it; then re-run |
-| `SNAP_SSH_USER is required` | No SSH user set | Defaults to `whoami` in `phase2-rerun.sh`; export to override |
+| `SNAP_SSH_USER is required` | No SSH user set | Defaults to the OS Login username derived from the active account; export to override |
 | VM not `TERMINATED` after stop | Shutdown unconfirmed | Poll `gcloud compute instances describe … --format='value(status)'`; retain reservation |

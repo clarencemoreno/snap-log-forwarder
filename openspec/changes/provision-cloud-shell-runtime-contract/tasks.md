@@ -195,13 +195,17 @@ owned by someone else — never take over another run.
       Poll logic validated in isolation on the Lima VM; the full
       `test_cloud_shell_deploy.sh` suite is x86_64-only (manifest
       gate) and runs on Cloud Shell.
-- [ ] 2.6 Stop the VM and confirm `TERMINATED` with no termination
+- [x] 2.6 Stop the VM and confirm `TERMINATED` with no termination
       schedule, then release the reservation. Only then run the live
       staging deploy, which acquires its own reservation:
       `make deploy-cloud-shell SHA=be52d9e36f85cfefafef8bfc5d2d527bc29ce7fc ENVIRONMENT=staging`.
       Require all six wrapper steps, `/proc/<MainPID>/exe` digest matching
       the manifest, and checkpoint meta that changed between the pre-deploy
       capture (task 1.1) and the post-deploy verification.
+      Done: SHA `d229529f1536fc757e5fafb2cd27115c298e6641`, canary pre-step
+      appended to `/var/lib/snap-staging/incoming/app.jsonl`; checkpoint
+      advanced 122→123, [6/6] Cloud Logging record observed, DEPLOY_EXIT=0.
+      Evidence: `gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/d229529f1536fc757e5fafb2cd27115c298e6641/20261226T094807Z`.
 - [ ] 2.7 Prove delivery with a canary: once the running PID digest
       matches the manifest, append a uniquely identified harmless synthetic
       JSONL record through an approved watched source. Query the expected
