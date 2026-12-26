@@ -191,14 +191,15 @@ BUILD_DIR=""
 # as a confirmed state.
 wait_for_terminated() {
   local start=$SECONDS status rc
+  # timeout(1) is a hard prerequisite: without it a hung describe call
+  # would defeat the wall-clock bound. Fail closed (retain reservation).
+  command -v timeout >/dev/null 2>&1 || {
+    echo "timeout(1) required for TERMINATED poll; reservation retained" >&2
+    return 1
+  }
   while [ $((SECONDS - start)) -lt "${STAGING_STOP_TIMEOUT_SECS:-120}" ]; do
-    if command -v timeout >/dev/null 2>&1; then
-      status="$(timeout "${STAGING_STOP_POLL_SECS:-5}" gcloud compute instances describe "$TARGET_INSTANCE" \
-        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
-    else
-      status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
-        --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
-    fi
+    status="$(timeout "${STAGING_STOP_POLL_SECS:-5}" gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)"; rc=$?
     [ "$rc" -eq 0 ] && [ "$status" = TERMINATED ] && return 0
     sleep "${STAGING_STOP_POLL_SECS:-5}"
   done
