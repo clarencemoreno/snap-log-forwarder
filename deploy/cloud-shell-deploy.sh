@@ -94,7 +94,7 @@ PRODUCTION_INSTANCE="${PRODUCTION_INSTANCE:-portfolio-manager-rust}"
 BINARY_NAME="${BINARY_NAME:-snap-log-forwarder}"
 REMOTE_SUDO="${REMOTE_SUDO:-sudo -n}"
 SNAP_DEPLOY_EVIDENCE_BUCKET="${SNAP_DEPLOY_EVIDENCE_BUCKET:-}"
-VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-60}"
+VERIFY_TIMEOUT_SECS="${VERIFY_TIMEOUT_SECS:-120}"
 STAGING_AUTO_STOP_SECS="${STAGING_AUTO_STOP_SECS:-900}"
 COMPILER_VM_RESERVATION_HELPER="${COMPILER_VM_RESERVATION_HELPER:-}"
 # Auto-detect the reviewed Titan-Infra helper in common checkout
@@ -639,12 +639,25 @@ IFS='|' read -r VERIFY_STATE VERIFY_PID VERIFY_SHA VERIFY_CHECKPOINT \
   <<<"$REMOTE_RESULT"
 echo "[OK] Runtime verification: state=$VERIFY_STATE pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT (pre-deploy checkpoint=$PRE_DEPLOY_CHECKPOINT_META)"
 
-echo "[6/6] Waiting for a post-deployment Cloud Logging record..."
+echo "[6/6] Generating a canary record and waiting for its Cloud Logging delivery..."
+# Bake the canary into verification: append a uniquely identified
+# synthetic record to the watched source and require that exact ID
+# in Cloud Logging. A deploy with no new source lines must not pass
+# on a stale or unrelated record.
+CANARY_ID="snap-deploy-canary-${FULL_SHA}-$(date -u +%s)"
+remote_run "
+set -eu
+SOURCE_PATH=\$(sudo -n awk -F= '\$1 == \"SOURCE_PATHS\" { print substr(\$0, index(\$0, \"=\") + 1) }' '$ENV_FILE' | awk -F, '{print \$1}')
+[ -n \"\$SOURCE_PATH\" ] || exit 32
+sudo -n mkdir -p \"\$(dirname \"\$SOURCE_PATH\")\"
+printf '%s\n' '{\"canary_id\":\"$CANARY_ID\",\"level\":\"INFO\",\"msg\":\"deploy canary\"}' | sudo -n tee -a \"\$SOURCE_PATH\" >/dev/null
+" || die "failed to append canary record to the watched source"
+echo "canary_id: $CANARY_ID"
 LOG_SEEN=0
 WAITED=0
 while [ "$WAITED" -lt "$VERIFY_TIMEOUT_SECS" ]; do
   if gcloud logging read \
-    "logName=projects/$GCP_PROJECT/logs/$GCL_LOG_NAME AND timestamp>=\"$DEPLOYED_AT\"" \
+    "logName=projects/$GCP_PROJECT/logs/$GCL_LOG_NAME AND jsonPayload.canary_id=\"$CANARY_ID\"" \
     --project="$GCP_PROJECT" \
     --freshness=10m \
     --limit=1 \
@@ -656,9 +669,24 @@ while [ "$WAITED" -lt "$VERIFY_TIMEOUT_SECS" ]; do
   WAITED=$((WAITED + 5))
 done
 [ "$LOG_SEEN" = 1 ] \
-  || die "no Cloud Logging record for $GCL_LOG_NAME appeared after $DEPLOYED_AT"
+  || die "no Cloud Logging record for canary $CANARY_ID appeared within ${VERIFY_TIMEOUT_SECS}s"
 
-echo "[OK] Post-deployment Cloud Logging record observed"
+# Require the checkpoint to have advanced past the pre-deploy capture:
+# delivery of the canary must be reflected in the source checkpoint,
+# not just in Cloud Logging.
+POST_CANARY_CHECKPOINT="$(
+  remote_run "
+set -eu
+CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
+case \"\$CHECKPOINT_PATH\" in
+  /*) stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true;;
+esac
+" || true
+)"
+[ -n "$POST_CANARY_CHECKPOINT" ] && [ "$POST_CANARY_CHECKPOINT" != "$PRE_DEPLOY_CHECKPOINT_META" ] \
+  || die "checkpoint did not advance after canary $CANARY_ID (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT)"
+
+echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID, checkpoint $POST_CANARY_CHECKPOINT)"
 if [ "$ENVIRONMENT" = staging ]; then
   echo "[OK] Deployment checks complete; finalizing owned VM lifecycle and evidence"
 else
