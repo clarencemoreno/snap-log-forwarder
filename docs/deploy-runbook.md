@@ -231,6 +231,51 @@ To deploy the exact local `origin/main` SHA to staging without passing
 make deploy-cloud-shell-staging-main
 ```
 
+### 2.6 Live staging deploy
+
+Run only after the Phase 2 evidence re-run (tasks 0.3a, 2.1–2.5) and
+with the VM stopped. The live wrapper acquires its own reservation,
+starts the VM, arms the auto-stop timer, deploys, stops the VM, and
+releases the reservation (polling until `TERMINATED`).
+
+Preconditions:
+
+```bash
+git pull --ff-only
+gcloud compute instances describe titan-compiler-vm \
+  --project=portfolio-manager-485109 --zone=us-central1-a --format='value(status)'
+# expect: TERMINATED
+```
+
+If a reservation is still held from an earlier session, release it
+first (identity from `evidence/phase2-rerun/.reservation-identity`):
+
+```bash
+python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+  --run-id <32-hex> --generation <n>
+```
+
+Deploy (either form; the first uses the latest merged `main` SHA):
+
+```bash
+SHA=$(git rev-parse HEAD)
+make deploy-cloud-shell SHA=$SHA ENVIRONMENT=staging
+# or, equivalently:
+make deploy-cloud-shell-staging-main
+```
+
+Acceptance — all required:
+
+- All six wrapper steps complete.
+- `sha256sum /proc/<MainPID>/exe` equals the build manifest sha256.
+- Checkpoint meta changed between the pre-deploy capture (task 1.1)
+  and the post-deploy verification.
+- Cargo works under the deploy user (the build step proves this).
+
+After: the VM must be `TERMINATED` and the reservation released.
+Save the full output to `evidence/phase2-rerun/2.6-live-deploy.txt`
+and commit it before checking off task 2.6.
+
 To deploy the exact local `origin/main` SHA to production:
 
 > **Prerequisite:** the unqualified target uses the wrapper's production
