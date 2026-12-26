@@ -258,11 +258,22 @@ python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
 Deploy (either form; the first uses the latest merged `main` SHA):
 
 ```bash
+export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemoreno_gmail_com
 SHA=$(git rev-parse HEAD)
 make deploy-cloud-shell SHA=$SHA ENVIRONMENT=staging
 # or, equivalently:
 make deploy-cloud-shell-staging-main
 ```
+
+Both exports are required: Cloud Shell has no
+`$HOME/.ssh/id_ed25519` (only the gcloud-managed
+`google_compute_engine` key), and the inner `deploy.sh` requires
+`SNAP_SSH_USER` for `gcp_iap` transport and refuses to guess it —
+the wrapper's account-derived default does not cover the inner
+deploy. Confirm `DEPLOY` promptly at the prompt, well within the
+900s auto-stop. A failed run retains the reservation; release it
+only with the exact `--run-id`/`--generation` from the held lock
+object, after confirming the VM is `TERMINATED`.
 
 Acceptance — all required:
 
@@ -272,6 +283,11 @@ Acceptance — all required:
   and the post-deploy verification.
 - Cargo works under the deploy user (the build step proves this).
 
+Canary: step [6/6] generates its own uniquely identified synthetic
+record, appends it to the watched source, and requires that exact
+`canary_id` in Cloud Logging — no manual pre-step. A deploy with no
+new source lines still fails by design if the canary is not
+forwarded; do not relax the check.
 After: the VM must be `TERMINATED` and the reservation released.
 Save the full output to `evidence/phase2-rerun/2.6-live-deploy.txt`
 and commit it before checking off task 2.6.
