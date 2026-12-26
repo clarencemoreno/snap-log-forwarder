@@ -169,11 +169,21 @@ owned by someone else — never take over another run.
       `RUNNING` refusal is documented as the 2.5b decision and covered
       by the existing test asserting no `systemd-run`, `start`, or
       `stop` on refusal.
-- [ ] 2.5c Evaluate the `titan-compiler-vm` startup script (see 2.0):
+- [x] 2.5c Evaluate the `titan-compiler-vm` startup script (see 2.0):
       pre-install toolchain/packages on start; if adopted, verify a cold
       start yields a build-ready VM without CLI provisioning. The startup
       script must guarantee `cargo` presence, since `provision.sh`'s
       rustup install is conditional on `cargo` being missing.
+      Decision (issue #43, sol-reviewed): no startup script exists —
+      `terraform/compiler-vm/instance.tf` at Titan-Infra `main`
+      `640934c7f2bccd3a53e63e443d2e920f226abf8e` sets only
+      `enable-oslogin` and `block-project-ssh-keys` metadata. Keep
+      `provision.sh` as the single source of truth; do not add a startup
+      script (duplication/drift risk on a SPOT instance). Cold-start
+      verification is conditional on adopting one, so it does not apply;
+      the 2.6/2.9 build check must still verify Cargo works under the
+      deploy user — a persistent cache disk alone does not establish
+      artifact retention or build readiness.
 - [x] 2.5d Add `TERMINATED` verification to `finish()`: after a
       successful `gcloud compute instances stop`, poll `describe` until
       status is `TERMINATED` (bounded timeout) before releasing the
