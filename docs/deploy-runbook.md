@@ -299,10 +299,13 @@ make drill-health-failure-staging
 
 It acquires the reservation (`--app snap`), starts the VM, runs
 `deploy.sh` directly with `HEALTH_CHECK_CMD='false'` (expect
-non-zero exit + `rollback=restored`, checksum restored, service
-active), verifies forwarding resumed with a canary under the same
-reservation, then stops/releases. Evidence:
-`evidence/phase2-rerun/2.8-health-failure-drill.log`.
+non-zero exit + `rollback=restored`, checksum and
+`/proc/<MainPID>/exe` restored, service active), verifies
+forwarding resumed with a canary appended as the service user to
+the configured source (exact Cloud Logging record + checkpoint
+reaching the canary's end byte), then stops/releases. Evidence
+goes to a unique `evidence/phase2-rerun/2.8-drill-<UTC>/`
+directory.
 Debug fallback: run those steps manually in the same order — never
 hold the drill reservation while invoking the wrapper, which
 acquires its own.
