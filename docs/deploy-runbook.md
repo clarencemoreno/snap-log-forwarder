@@ -287,6 +287,24 @@ record, appends it to the watched source, and requires that exact
 `canary_id` in Cloud Logging — no manual pre-step. A deploy with no
 new source lines still fails by design if the canary is not
 forwarded; do not relax the check.
+
+### 2.8 Health-failure drill
+
+One command (staging only):
+
+```bash
+export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemoreno_gmail_com
+make drill-health-failure-staging
+```
+
+It acquires the reservation (`--app snap`), starts the VM, runs
+`deploy.sh` directly with `HEALTH_CHECK_CMD='false'` (expect
+non-zero exit + `rollback=restored`), stops/releases, then restores
+via `make deploy-cloud-shell-staging-main` (confirm `DEPLOY`
+promptly). Evidence: `evidence/phase2-rerun/2.8-health-failure-drill.log`.
+Debug fallback: run those steps manually in the same order — never
+hold the drill reservation while invoking the wrapper, which
+acquires its own.
 After: the VM must be `TERMINATED` and the reservation released.
 Save the full output to `evidence/phase2-rerun/2.6-live-deploy.txt`
 and commit it before checking off task 2.6.
