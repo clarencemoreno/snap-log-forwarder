@@ -48,6 +48,9 @@ START_REQUESTED_AT=""
 CLEANUP_DONE=0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
+# File-only variant: remote_assert's stdout is captured by callers
+# (e.g. config.json), so readiness diagnostics must not tee there.
+log_file() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG_FILE"; }
 die() { log "drill: $*"; exit 2; }
 
 verify_lease() { # verify_lease <context>
@@ -265,24 +268,63 @@ trap cleanup_on_error EXIT
 
 # IAP tunnel + plain ssh with the pre-authorized key. Never
 # `gcloud compute ssh` (it publishes SSH keys). Mirrors deploy.sh.
+#
+# Readiness is bounded and classified: poll until the deadline
+# (IAP_READY_DEADLINE_SECS, default 120) with backoff, reap the
+# tunnel promptly if it exits early (preserving its stderr/exit
+# code), and only run the command once an authenticated `ssh true`
+# succeeds. Failure classes: tunnel-exited, port-not-open,
+# ssh-refused, ssh-auth, ssh-other.
 remote_assert() {
-  local key_file port tries rc tunnel_pid
+  local key_file port tunnel_pid rc attempt deadline poll last_class ready
+  local tunnel_err ssh_out
   key_file="$SNAP_SSH_KEY_FILE"
   [ -r "$key_file" ] || die "SNAP_SSH_KEY_FILE must point at a readable pre-authorized key"
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
     || die "could not allocate a local port for the IAP tunnel"
+  tunnel_err="$EVIDENCE_DIR/iap-tunnel-$port.err"
   gcloud compute start-iap-tunnel "$TARGET_INSTANCE" 22 \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
-    --local-host-port="127.0.0.1:$port" >>"$LOG_FILE" 2>&1 &
+    --local-host-port="127.0.0.1:$port" >>"$LOG_FILE" 2>"$tunnel_err" &
   tunnel_pid=$!
-  tries=0
-  while [ "$tries" -lt 40 ]; do
-    if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then break; fi
-    tries=$((tries + 1)); sleep 0.25
+  deadline="${IAP_READY_DEADLINE_SECS:-120}"
+  poll="${IAP_READY_POLL_SECS:-1}"
+  start_epoch="$(date +%s)"
+  attempt=0; last_class="port-not-open"; ready=0
+  while :; do
+    attempt=$((attempt + 1))
+    if ! kill -0 "$tunnel_pid" 2>/dev/null; then
+      wait "$tunnel_pid" 2>/dev/null; rc=$?
+      log_file "drill: IAP tunnel exited early (attempt $attempt, exit $rc); stderr:"
+      sed 's/^/drill:   tunnel: /' "$tunnel_err" >>"$LOG_FILE" 2>/dev/null || true
+      last_class="tunnel-exited (exit $rc)"
+      break
+    fi
+    if python3 -c "import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null; then
+      ssh_out="$(ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o StrictHostKeyChecking=accept-new \
+        -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
+        -o ConnectTimeout=5 -p "$port" "$SNAP_SSH_USER@127.0.0.1" true 2>&1)"
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        log_file "drill: IAP/SSH ready (attempt $attempt)"
+        ready=1
+        break
+      fi
+      case "$ssh_out" in
+        *"Permission denied"*) last_class="ssh-auth" ;;
+        *"Connection refused"*|*"Connection timed out"*|*"Connection reset"*) last_class="ssh-refused" ;;
+        *) last_class="ssh-other (rc=$rc)" ;;
+      esac
+      log_file "drill: readiness attempt $attempt failed: $last_class"
+    fi
+    if [ "$(( $(date +%s) - start_epoch ))" -ge "$deadline" ]; then break; fi
+    /bin/sleep "$poll"
+    poll=$((poll * 2)); [ "$poll" -gt 8 ] && poll=8
   done
-  if [ "$tries" -ge 40 ]; then
+  if [ "$ready" -ne 1 ]; then
     kill "$tunnel_pid" 2>/dev/null || true; wait "$tunnel_pid" 2>/dev/null || true
-    die "IAP tunnel to $TARGET_INSTANCE did not become ready"
+    die "IAP/SSH readiness failed within ${deadline}s (last: $last_class); check IAP auth/firewall, guest sshd, and key/OS Login"
   fi
   ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=accept-new \
