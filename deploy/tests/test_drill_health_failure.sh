@@ -28,11 +28,11 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
   *"instances describe"*TERMINATED*) echo TERMINATED ;;
-  *"instances describe"*"json(scheduling)"*) if [ "${STUB_SCHED_FAIL:-}" = 1 ]; then echo "describe failed" >&2; exit 1; fi; echo '{"scheduling": {}}' ;;
+  *"instances describe"*"json(scheduling)"*) if [ "${STUB_SCHED_FAIL:-}" = 1 ] && [ -f "$WORK/vm-status" ]; then echo "describe failed" >&2; exit 1; fi; if [ -f "$WORK/sched-cap" ]; then echo '{"scheduling": {"maxRunDuration": "900s"}}'; else echo '{"scheduling": {}}'; fi ;;
   *"instances describe"*) if [ -f "$WORK/vm-status" ]; then cat "$WORK/vm-status"; else echo "${STUB_VM_STATUS:-TERMINATED}"; fi ;;
   *"instances start"*) echo "instances start" >>"$WORK/calls.log"; echo RUNNING >"$WORK/vm-status"; if [ "${STUB_START_FAIL:-}" = 1 ]; then echo "start took effect but response lost" >&2; exit 1; fi; echo started ;;
   *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; echo stopped ;;
-  *"set-scheduling"*) echo cleared ;;
+  *"set-scheduling"*) echo "set-scheduling $*" >>"$WORK/calls.log"; case "$*" in *"--max-run-duration"*) if [ "${STUB_SCHED_CAP_FAIL:-}" = 1 ]; then echo "cap rejected" >&2; exit 1; fi; echo 900s >"$WORK/sched-cap" ;; *"--clear-max-run-duration"*) rm -f "$WORK/sched-cap" ;; esac; echo cleared ;;
   *"start-iap-tunnel"*) python3 -c "import socket,sys,time; p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(1); time.sleep(30)" "${@: -1}" & ;;
   *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': '/var/lib/snap-staging/incoming/app.jsonl'}}))" "$cid"; else exit 1; fi ;;
   *) echo "stub gcloud: $*" >&2; exit 1 ;;
@@ -179,6 +179,12 @@ setup
 out="$(STUB_START_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" && printf '%s' "$out" | grep -q 'VM RUNNING after uncertain start' \
   && ok "uncertain start cleanup attempted" || bad "uncertain start (rc=$rc, no stop attempted)"
+
+# Stop cap cannot be set: drill must die before starting the VM
+setup
+out="$(STUB_SCHED_CAP_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'stop cap set failed' && ! grep -q 'instances start' "$WORK/calls.log" \
+  && ok "stop cap failure blocks VM start" || bad "stop cap failure (rc=$rc)"
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

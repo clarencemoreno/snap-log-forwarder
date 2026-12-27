@@ -297,7 +297,10 @@ export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemor
 make drill-health-failure-staging
 ```
 
-It acquires the reservation (`--app snap`), starts the VM, resolves
+It acquires the reservation (`--app snap`), sets and verifies an
+independent GCE STOP cap (`--max-run-duration=900s`, confirmed via
+`describe` — the reservation deadline is advisory, not an automatic
+shutdown), starts the VM, resolves
 staging config from the unit's effective `EnvironmentFiles` (never a
 hardcoded env path or the VM project) as JSON data — parsed, never
 sourced — runs `deploy.sh` directly with

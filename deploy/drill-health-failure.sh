@@ -184,9 +184,37 @@ read -r RESERVATION_RUN_ID RESERVATION_GENERATION <<<"$IDENTITY"
 RESERVATION_HELD=1
 log "[OK] reservation run_id=$RESERVATION_RUN_ID generation=$RESERVATION_GENERATION"
 
+# Independent GCE STOP cap: the reservation deadline is advisory,
+# not an automatic shutdown. Set --max-run-duration before starting
+# the VM and verify it via describe; never start without a verified
+# cap. On failure, release the reservation (VM not started) and die.
+set_stop_cap() {
+  gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --max-run-duration="${STAGING_AUTO_STOP_SECS}s" --quiet >>"$LOG_FILE" 2>&1 \
+    || { log "drill: stop cap set failed; releasing reservation, not starting VM"; release_reservation "stop-cap-set"; die "stop cap set failed"; }
+  local sched_json
+  sched_json="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+    --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+    --format='json(scheduling)' 2>>"$LOG_FILE")" \
+    || { log "drill: stop cap describe failed; releasing reservation, not starting VM"; release_reservation "stop-cap-describe"; die "stop cap describe failed"; }
+  python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; sys.exit(0 if s.get("maxRunDuration") == sys.argv[1] else 1)' \
+    "${STAGING_AUTO_STOP_SECS}s" <<<"$sched_json" \
+    || { log "drill: stop cap not verified (scheduling=$sched_json); releasing reservation, not starting VM"; release_reservation "stop-cap-verify"; die "stop cap not verified"; }
+  log "[OK] GCE stop cap verified: maxRunDuration=${STAGING_AUTO_STOP_SECS}s"
+}
+
+release_reservation() { # release_reservation <context>
+  python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
+    --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
+    >>"$LOG_FILE" 2>&1 || log "drill: reservation release failed ($1); lease retained"
+  RESERVATION_HELD=0
+}
+
 # --- Step 3: start VM, resolve staging config ------------------------------
 log "[3/7] Starting staging VM"
 verify_lease "before VM start"
+set_stop_cap
 VM_START_ATTEMPTED=1
 gcloud compute instances start "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 || die "VM start failed"
