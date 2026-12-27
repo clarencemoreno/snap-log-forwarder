@@ -42,6 +42,8 @@ RESERVATION_GENERATION=""
 RESERVATION_HELD=0
 VM_STARTED=0
 VM_START_ATTEMPTED=0
+START_OPERATION_NAME=""
+START_REQUESTED_AT=""
 CLEANUP_DONE=0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
@@ -58,33 +60,109 @@ verify_lease() { # verify_lease <context>
 # failed cleanup attempt. If the start was attempted but its result
 # is uncertain, inspect the VM first: stop it if running/transitioning,
 # skip the stop if already TERMINATED, retain the lease if unknown.
-# Reconcile an uncertain start: a first TERMINATED describe is not
-# proof no start is queued. Poll instance status and zonal
-# operations until the start is definitively complete (RUNNING) or
-# definitively failed (TERMINATED with no operation in flight).
-# Returns: running | terminated | unknown.
-reconcile_uncertain_start() {
-  local waited=0 prev=""
-  while [ "$waited" -lt 60 ]; do
-    local status ops
-    status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
-      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
-    ops="$(gcloud compute operations list --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
-      --filter="targetLink:.*$TARGET_INSTANCE.* AND operationType:INSERT" \
-      --format='value(status)' 2>/dev/null || true)"
-    case "$status" in
-      RUNNING|PROVISIONING|STAGING|REPAIRING) printf 'running'; return 0 ;;
-      TERMINATED)
-        if [ "$prev" = "TERMINATED" ] && ! printf '%s' "$ops" | grep -qE 'PENDING|RUNNING'; then
-          printf 'terminated'; return 0
-        fi ;;
-    esac
-    prev="$status"
-    sleep 5; waited=$((waited + 5))
+# A failed CLI response does not prove the GCE start request failed.
+# Prefer the exact operation returned by --async. If that response was
+# lost, discover only a start operation for this exact instance and time.
+# A failed or ambiguous operation query is never treated as "no start".
+find_start_operation() {
+  local operations_json
+  operations_json="$(gcloud compute operations list --project="$GCP_PROJECT" --zones="$GCP_ZONE" --format=json 2>>"$LOG_FILE")" || return 2
+  printf '%s' "$operations_json" >"$EVIDENCE_DIR/start-operations.json"
+  START_OPERATION_NAME="$(python3 - "$GCP_PROJECT" "$GCP_ZONE" "$TARGET_INSTANCE" "$START_REQUESTED_AT" "$EVIDENCE_DIR/start-operations.json" <<'PY'
+import datetime, json, sys
+project, zone, instance, requested, path = sys.argv[1:6]
+try:
+    ops = json.load(open(path))
+    requested_dt = datetime.datetime.fromisoformat(requested.replace("Z", "+00:00"))
+except Exception:
+    sys.exit(2)
+target = f"https://www.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances/{instance}"
+matches = []
+for op in ops if isinstance(ops, list) else []:
+    kind = str(op.get("operationType", "")).lower()
+    if not kind.endswith("start") or op.get("targetLink") != target:
+        continue
+    inserted = op.get("insertTime")
+    try:
+        inserted_dt = datetime.datetime.fromisoformat(inserted.replace("Z", "+00:00"))
+    except Exception:
+        continue
+    if inserted_dt >= requested_dt:
+        matches.append(op.get("name", ""))
+if len(matches) != 1 or not matches[0]:
+    sys.exit(1 if not matches else 2)
+print(matches[0])
+PY
+  )" || return $?
+  [ -n "$START_OPERATION_NAME" ] || return 1
+  return 0
+}
+
+start_operation_state() {
+  local operation_json
+  operation_json="$(gcloud compute operations describe "$START_OPERATION_NAME" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format=json 2>>"$LOG_FILE")" || return 1
+  printf '%s' "$operation_json" >"$EVIDENCE_DIR/start-operation.json"
+  python3 - "$GCP_PROJECT" "$GCP_ZONE" "$TARGET_INSTANCE" "$EVIDENCE_DIR/start-operation.json" <<'PY'
+import json, sys
+project, zone, instance, path = sys.argv[1:5]
+target = f"https://www.googleapis.com/compute/v1/projects/{project}/zones/{zone}/instances/{instance}"
+try:
+    op = json.load(open(path))
+except Exception:
+    sys.exit(1)
+kind = str(op.get("operationType", "")).lower()
+if not kind.endswith("start") or op.get("targetLink") != target:
+    sys.exit(1)
+status = str(op.get("status", "")).upper()
+if status in ("PENDING", "RUNNING"):
+    print("pending")
+elif status == "DONE":
+    print("done-error" if (op.get("error") or {}).get("errors") else "done-ok")
+else:
+    sys.exit(1)
+PY
+}
+
+# Returns running | running-unverified | terminated | unknown. A terminated VM is considered
+# definitively failed only after its exact start operation is DONE with
+# an error. Missing/list/describe errors remain unknown and retain the
+# cap and reservation for reconciliation.
+wait_for_start_outcome() {
+  local attempts="$1" sleep_secs="$2" attempt=0 status op_state lookup_rc
+  while [ "$attempt" -lt "$attempts" ]; do
+    if [ -z "$START_OPERATION_NAME" ]; then
+      find_start_operation
+      lookup_rc=$?
+      if [ "$lookup_rc" -eq 2 ]; then
+        status="$(gcloud compute instances describe "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)" || status="unknown"
+        case "$status" in
+          RUNNING|PROVISIONING|STAGING|REPAIRING) printf 'running-unverified'; return 0 ;;
+        esac
+        sleep "$sleep_secs"; attempt=$((attempt + 1)); continue
+      fi
+    fi
+    if [ -n "$START_OPERATION_NAME" ]; then
+      op_state="$(start_operation_state 2>/dev/null)" || op_state="unknown"
+      status="$(gcloud compute instances describe "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)" || status="unknown"
+      case "$op_state:$status" in
+        done-ok:RUNNING) printf 'running'; return 0 ;;
+        done-error:RUNNING|unknown:RUNNING) printf 'running-unverified'; return 0 ;;
+        done-error:TERMINATED) printf 'terminated'; return 0 ;;
+      esac
+    else
+      status="$(gcloud compute instances describe "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)" || status="unknown"
+      case "$status" in
+        RUNNING|PROVISIONING|STAGING|REPAIRING) printf 'running-unverified'; return 0 ;;
+      esac
+    fi
+    sleep "$sleep_secs"; attempt=$((attempt + 1))
   done
   printf 'unknown'
 }
 
+reconcile_uncertain_start() {
+  wait_for_start_outcome "${START_RECONCILE_ATTEMPTS:-12}" "${START_RECONCILE_SLEEP_SECS:-5}"
+}
 cleanup_vm_and_release() { # cleanup_vm_and_release <context>
   local ctx="$1"
   [ "$CLEANUP_DONE" = 1 ] && return 0
@@ -96,7 +174,7 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
       state="$(reconcile_uncertain_start)"
       case "$state" in
         terminated) state="TERMINATED"; log "drill: uncertain start reconciled as definitively failed ($ctx); skipping stop" ;;
-        running) state="RUNNING"; log "drill: uncertain start reconciled as RUNNING ($ctx); stopping" ;;
+        running|running-unverified) state="RUNNING"; log "drill: uncertain start reconciled as RUNNING ($ctx); stopping" ;;
         *) log "drill: uncertain start unresolved after 60s ($ctx); lease + stop cap retained"; return 1 ;;
       esac
     else
@@ -110,6 +188,7 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
     fi
   fi
   if [ "$VM_STARTED" = 1 ] || [ "$state" != "TERMINATED" ]; then
+    verify_lease "before $ctx stop after start reconciliation"
     gcloud compute instances stop "$TARGET_INSTANCE" \
       --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
       || { log "drill: VM stop failed ($ctx); reservation retained"; return 1; }
@@ -240,7 +319,7 @@ set_stop_cap() {
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
     --format='json(scheduling)' 2>>"$LOG_FILE")" \
     || cap_failure "describe"
-  python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; d=s.get("maxRunDuration") or {}; sys.exit(0 if str(d.get("seconds")) == sys.argv[1] and s.get("instanceTerminationAction") == "STOP" else 1)' \
+  python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; d=s.get("maxRunDuration") or {}; sys.exit(0 if str(d.get("seconds")) == sys.argv[1] and int(d.get("nanos", 0)) == 0 and s.get("instanceTerminationAction") == "STOP" else 1)' \
     "$STAGING_AUTO_STOP_SECS" <<<"$sched_json" \
     || cap_failure "verify"
   log "[OK] GCE stop cap verified: maxRunDuration=${STAGING_AUTO_STOP_SECS}s instanceTerminationAction=STOP"
@@ -255,6 +334,7 @@ cap_failure() { # cap_failure <stage>
     log "drill: VM not confirmed TERMINATED (status='${status:-unavailable}'); lease + cap retained"
     die "stop cap $1 failed; VM state uncertain"
   fi
+  verify_lease "before stop-cap-$1 clear"
   gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
     --clear-termination-time --clear-max-run-duration --quiet >>"$LOG_FILE" 2>&1 \
@@ -265,6 +345,7 @@ cap_failure() { # cap_failure <stage>
     || { log "drill: cap-clear describe failed; lease + cap retained"; die "stop cap $1 failed; cap-clear describe failed"; }
   python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; sys.exit(0 if not s.get("terminationTime") and not s.get("maxRunDuration") else 1)' <<<"$sched_json" \
     || { log "drill: schedule still present after cap clear ($sched_json); lease + cap retained"; die "stop cap $1 failed; schedule not cleared"; }
+  verify_lease "before stop-cap-$1 release"
   release_reservation "stop-cap-$1"
   die "stop cap $1 failed"
 }
@@ -283,11 +364,32 @@ release_reservation() { # release_reservation <context>
 log "[3/7] Starting staging VM"
 verify_lease "before VM start"
 set_stop_cap
+verify_lease "before VM start after stop-cap verification"
+START_REQUESTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 VM_START_ATTEMPTED=1
-gcloud compute instances start "$TARGET_INSTANCE" \
-  --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 || die "VM start failed"
-VM_STARTED=1
-log "[OK] VM started"
+if START_OPERATION_NAME="$(gcloud compute instances start "$TARGET_INSTANCE" \
+  --project="$GCP_PROJECT" --zone="$GCP_ZONE" --async --format='value(name)' 2>>"$LOG_FILE")"; then
+  case "$START_OPERATION_NAME" in
+    ""|*[!A-Za-z0-9_-]*) START_OPERATION_NAME="" ;;
+  esac
+else
+  case "$START_OPERATION_NAME" in
+    *[!A-Za-z0-9_-]*) START_OPERATION_NAME="" ;;
+  esac
+fi
+START_OUTCOME="$(wait_for_start_outcome "${START_WAIT_ATTEMPTS:-24}" "${START_WAIT_SLEEP_SECS:-5}")"
+case "$START_OUTCOME" in
+  running)
+    # wait_for_start_outcome runs in a command substitution, so restore the
+    # discovered operation name in the parent shell for the evidence record.
+    if [ -z "$START_OPERATION_NAME" ]; then
+      find_start_operation || die "confirmed start operation could not be retained for evidence"
+    fi
+    VM_STARTED=1; log "[OK] VM start operation completed: $START_OPERATION_NAME" ;;
+  running-unverified) VM_STARTED=1; die "VM is running but its start operation is not confirmed; cleanup will stop it" ;;
+  terminated) die "GCE start operation definitively failed; VM remains TERMINATED" ;;
+  *) die "VM start outcome unknown; stop cap and reservation retained for reconciliation" ;;
+esac
 
 # Quote a value for safe interpolation into a remote command.
 q() { python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$1"; }
@@ -330,22 +432,28 @@ ENV_FILE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["env
 SVC_USER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["user"])' "$EVIDENCE_DIR/unit.json")"
 log "[OK] unit EnvironmentFile=$ENV_FILE User=$SVC_USER"
 
-# Exact sudo probes: check the concrete invocations (absolute
-# executable paths, intended RunAs identity) with non-mutating
-# sudo -n -l -u <runas> -- <argv>, then execute those same argv.
-# A basename appearing somewhere in a listing is not sufficient.
-probe_sudo() { # probe_sudo <runas> <argv...>
-  local runas="$1" cmd a
+# Build each privileged command once. Derive the policy probe from the
+# exact command string later sent over SSH, so RunAs and argv stay equal.
+sudo_cmd() { # sudo_cmd <runas> <argv...>
+  local runas="$1" cmd arg
   shift
-  cmd="sudo -n -l -u $(q "$runas") --"
-  for a in "$@"; do cmd+=" $(q "$a")"; done
-  remote_assert "$cmd" || die "sudo probe denied: runas=$runas argv=$*"
+  cmd="sudo -n -u $(q "$runas") --"
+  for arg in "$@"; do cmd+=" $(q "$arg")"; done
+  printf '%s' "$cmd"
 }
+probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
+  local runtime_cmd="$1" probe_cmd
+  probe_cmd="$(printf '%s' "$runtime_cmd" | sed 's/^sudo -n -u /sudo -n -l -u /')"
+  remote_assert "$probe_cmd" || die "sudo probe denied for runtime argv: $runtime_cmd"
+}
+
 # Read the env file once with privilege, remotely; parse as data
 # (never source/eval, never retain raw contents in evidence) and
 # emit JSON. Validate locally: plain absolute paths, no control
 # characters, staging project/log pinned.
-remote_assert "sudo -n /usr/bin/python3 - $(q "$ENV_FILE") <<'PYEOF'
+ENV_READ_CMD="$(sudo_cmd root /usr/bin/python3 - "$ENV_FILE")"
+probe_sudo_cmd "$ENV_READ_CMD"
+remote_assert "$ENV_READ_CMD <<'PYEOF'
 import json, sys
 seen = {}
 for line in open(sys.argv[1]):
@@ -386,28 +494,28 @@ log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH projec
 
 # Exact sudo probes for the concrete invocations below (absolute
 # paths, intended RunAs identities), before any privileged use.
-probe_sudo root /usr/bin/sha256sum /proc/1/exe
-probe_sudo root /usr/bin/systemctl show -p ActiveState -p MainPID "$SERVICE_NAME"
-probe_sudo root /usr/bin/python3 - "$ENV_FILE"
-probe_sudo root /usr/bin/python3 - "$CHECKPOINT_PATH"
-probe_sudo root sudo -n -u "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH"
-probe_sudo "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH"
-log "[OK] exact sudo probes verified (root + service-user)"
 
 # Process proof: ActiveState + numeric MainPID + digest of /proc/<pid>/exe.
 # Capture sha256sum success directly (pipefail); validate exactly 64
 # hex characters before comparing pre/post digests.
 process_digest() {
-  local digest
-  digest="$(remote_assert "set -o pipefail; set -eu
-state=\$(sudo -n /usr/bin/systemctl show -p ActiveState --value $SERVICE_NAME)
-[ \"\$state\" = active ] || exit 31
-pid=\$(sudo -n /usr/bin/systemctl show -p MainPID --value $SERVICE_NAME)
-case \"\$pid\" in ''|*[!0-9]*) exit 32;; esac
-[ \"\$pid\" -gt 0 ] || exit 33
-sudo -n /usr/bin/sha256sum /proc/\$pid/exe | cut -d' ' -f1")" || return 1
-[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-printf '%s' "$digest"
+  local active_cmd pid_cmd state pid hash_cmd digest
+  active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
+  probe_sudo_cmd "$active_cmd" || return 1
+  state="$(remote_assert "$active_cmd")" || return 1
+  [ "$state" = active ] || return 1
+
+  pid_cmd="$(sudo_cmd root /usr/bin/systemctl show -p MainPID --value "$SERVICE_NAME")"
+  probe_sudo_cmd "$pid_cmd" || return 1
+  pid="$(remote_assert "$pid_cmd")" || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$pid" -gt 0 ] || return 1
+
+  hash_cmd="$(sudo_cmd root /usr/bin/sha256sum "/proc/$pid/exe")"
+  probe_sudo_cmd "$hash_cmd" || return 1
+  digest="$(remote_assert "$hash_cmd")" || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
 }
 PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed"
 log "pre-drill process digest=$PRE_DIGEST"
@@ -446,7 +554,9 @@ CANARY_ID="snap-drill-${RESERVATION_RUN_ID}-$(python3 -c 'import secrets; print(
 # device/inode matches the pre-open file, require the prior final
 # line to be newline-terminated valid JSON, loop until the whole
 # canary is written, and record the end offset from that same fd.
-remote_assert "sudo -n -u $SVC_USER /usr/bin/python3 - $(q "$SOURCE_PATH") $CANARY_ID <<'PYEOF'
+CANARY_CMD="$(sudo_cmd "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH" "$CANARY_ID")"
+probe_sudo_cmd "$CANARY_CMD"
+remote_assert "$CANARY_CMD <<'PYEOF'
 import json, os, sys
 path, canary_id = sys.argv[1], sys.argv[2]
 st = os.lstat(path)
