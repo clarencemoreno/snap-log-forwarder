@@ -28,13 +28,14 @@ EOF
 #!/usr/bin/env bash
 case "$*" in
   *"instances describe"*TERMINATED*) echo TERMINATED ;;
-  *"instances describe"*"json(scheduling)"*) if [ "${STUB_SCHED_FAIL:-}" = 1 ] && [ -f "$WORK/vm-status" ]; then echo "describe failed" >&2; exit 1; fi; if [ -f "$WORK/sched-cap" ]; then echo '{"scheduling": {"maxRunDuration": "900s"}}'; else echo '{"scheduling": {}}'; fi ;;
-  *"instances describe"*) if [ -f "$WORK/vm-status" ]; then cat "$WORK/vm-status"; else echo "${STUB_VM_STATUS:-TERMINATED}"; fi ;;
-  *"instances start"*) echo "instances start" >>"$WORK/calls.log"; echo RUNNING >"$WORK/vm-status"; if [ "${STUB_START_FAIL:-}" = 1 ]; then echo "start took effect but response lost" >&2; exit 1; fi; echo started ;;
-  *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; echo stopped ;;
-  *"set-scheduling"*) echo "set-scheduling $*" >>"$WORK/calls.log"; case "$*" in *"--max-run-duration"*) if [ "${STUB_SCHED_CAP_FAIL:-}" = 1 ]; then echo "cap rejected" >&2; exit 1; fi; echo 900s >"$WORK/sched-cap" ;; *"--clear-max-run-duration"*) rm -f "$WORK/sched-cap" ;; esac; echo cleared ;;
+  *"instances describe"*"json(scheduling)"*) if [ "${STUB_SCHED_FAIL:-}" = 1 ] && [ -f "$WORK/vm-status" ]; then echo "describe failed" >&2; exit 1; fi; if [ "${STUB_SCHED_DESCRIBE_FAIL_AFTER_CAP:-}" = 1 ] && [ -f "$WORK/sched-cap" ]; then echo "describe failed" >&2; exit 1; fi; if [ -f "$WORK/sched-cap" ]; then echo '{"scheduling": {"maxRunDuration": {"seconds": "900", "nanos": 0}, "instanceTerminationAction": "STOP"}}'; else echo '{"scheduling": {}}'; fi ;;
+  *"operations list"*) if [ -f "$WORK/delayed-start" ]; then echo PENDING; else echo DONE; fi ;;
+  *"instances describe"*) if [ -f "$WORK/delayed-start" ] && [ ! -f "$WORK/delayed-seen" ]; then touch "$WORK/delayed-seen"; echo TERMINATED; elif [ -f "$WORK/delayed-start" ]; then echo RUNNING >"$WORK/vm-status"; echo RUNNING; elif [ -f "$WORK/vm-status" ]; then cat "$WORK/vm-status"; else echo "${STUB_VM_STATUS:-TERMINATED}"; fi ;;
+  *"instances start"*) echo "instances start" >>"$WORK/calls.log"; if [ "${STUB_DELAYED_START:-}" = 1 ]; then touch "$WORK/delayed-start"; echo TERMINATED >"$WORK/vm-status"; else echo RUNNING >"$WORK/vm-status"; fi; if [ "${STUB_START_FAIL:-}" = 1 ]; then echo "start took effect but response lost" >&2; exit 1; fi; echo started ;;
+  *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; rm -f "$WORK/delayed-start" "$WORK/delayed-seen"; echo stopped ;;
+  *"set-scheduling"*) echo "set-scheduling $*" >>"$WORK/calls.log"; case "$*" in *"--clear-max-run-duration"*) rm -f "$WORK/sched-cap" ;; *"--max-run-duration"*) if [ "${STUB_SCHED_CAP_FAIL:-}" = 1 ]; then echo "cap rejected" >&2; exit 1; fi; echo 900s >"$WORK/sched-cap"; if [ "${STUB_SCHED_CAP_LOST:-}" = 1 ]; then echo "response lost" >&2; exit 1; fi ;; esac; echo cleared ;;
   *"start-iap-tunnel"*) python3 -c "import socket,sys,time; p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(1); time.sleep(30)" "${@: -1}" & ;;
-  *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': '/var/lib/snap-staging/incoming/app.jsonl'}}))" "$cid"; else exit 1; fi ;;
+  *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': 'app.jsonl'}}))" "$cid"; else exit 1; fi ;;
   *) echo "stub gcloud: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -42,9 +43,10 @@ EOF
 #!/usr/bin/env bash
 cmd="${@: -1}"
 case "$cmd" in
-  *"sudo -n -l"*) if [ "${STUB_SUDO_WRONG_RUNAS:-}" = 1 ]; then printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (snap) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u snap python3, sudo -n python3"; elif [ "${STUB_SUDO_WRONG_SVC:-}" = 1 ]; then printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (ALL) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u other python3, sudo -n python3"; else printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (ALL) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u snap python3, sudo -n python3"; fi; if [ "${STUB_SUDO_DENY:-}" = 1 ]; then exit 1; fi ;;
-  *"systemctl show -p EnvironmentFiles"*) if [ "${STUB_UNIT_DUP:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env\nEnvironmentFiles=/etc/snap-staging/env\nUser=snap\n'; elif [ "${STUB_UNIT_NO_USER:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env\nUser=\n'; else printf 'EnvironmentFiles=%s\nUser=%s\n' "${STUB_ENV_FILE:-/etc/snap-staging/env}" "${STUB_SVC_USER:-snap}"; fi ;;
-  *"sudo -n python3"*) python3 - "${STUB_ENV:-$WORK/state/env}" <<'PYEOF'
+  *"sudo -n -l -u"*) if [ "${STUB_SUDO_DENY:-}" = 1 ]; then exit 1; fi; case "$cmd" in *"-u root -- /usr/bin/sha256sum"*) [ "${STUB_SUDO_WRONG_RUNAS:-}" = 1 ] && exit 1 ;; *"-u root -- /usr/bin/systemctl"*) [ "${STUB_SUDO_WRONG_RUNAS:-}" = 1 ] && exit 1 ;; *"-u root -- sudo -n -u snap"*) [ "${STUB_SUDO_WRONG_SVC:-}" = 1 ] && exit 1 ;; *"-u snap -- /usr/bin/python3"*) [ "${STUB_SUDO_WRONG_SVC:-}" = 1 ] && exit 1 ;; *"/usr/bin/sha256sum"*) [ "${STUB_SUDO_WRONG_PATH:-}" = 1 ] && exit 1 ;; esac; exit 0 ;;
+  *"sudo -n -l"*) exit 1 ;;
+  *"systemctl show -p EnvironmentFiles"*) if [ "${STUB_UNIT_DUP:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nEnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nUser=snap\n'; elif [ "${STUB_UNIT_NO_USER:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nUser=\n'; elif [ "${STUB_UNIT_IGNORE_ERRORS:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=yes)\nUser=snap\n'; else printf 'EnvironmentFiles=%s (ignore_errors=no)\nUser=%s\n' "${STUB_ENV_FILE:-/etc/snap-staging/env}" "${STUB_SVC_USER:-snap}"; fi ;;
+  *"sudo -n /usr/bin/python3"*) python3 - "${STUB_ENV:-$WORK/state/env}" <<'PYEOF'
 import json, sys
 seen = {}
 for line in open(sys.argv[1]):
@@ -58,7 +60,7 @@ for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME'):
 print(json.dumps({k: seen[k] for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME')}))
 PYEOF
   ;;
-  *"sha256sum /proc"*) echo "${STUB_DIGEST:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" ;;
+  *"sha256sum /proc"*) if [ "${STUB_HASH_DENY:-}" = 1 ]; then exit 1; fi; echo "${STUB_DIGEST:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" ;;
   *"sudo -n -u"*"PYEOF"*) # canary append
     src="${STUB_SOURCE:-$WORK/state/source.jsonl}"
     [ -L "$src" ] && exit 34
@@ -129,7 +131,7 @@ grep -q "running process digest not restored" "$WORK/drill.sh" && ok "changed di
 
 # Denied command-specific sudo
 setup
-expect_fail "denied sudo" "sudo -n -l" STUB_SUDO_DENY=1
+expect_fail "denied sudo" "sudo probe denied" STUB_SUDO_DENY=1
 
 # Lease loss between stop and schedule clear (verify fails on second call)
 setup
@@ -161,11 +163,11 @@ expect_fail "scheduling describe failure" "scheduling describe failed" STUB_SCHE
 
 # Sudo right command, wrong RunAs user
 setup
-expect_fail "sudo wrong RunAs" "does not allow every required command" STUB_SUDO_WRONG_RUNAS=1
+expect_fail "sudo wrong RunAs" "sudo probe denied" STUB_SUDO_WRONG_RUNAS=1
 
 # Sudo canary append for the wrong service user
 setup
-expect_fail "sudo wrong service user" "does not allow every required command" STUB_SUDO_WRONG_SVC=1
+expect_fail "sudo wrong service user" "sudo probe denied" STUB_SUDO_WRONG_SVC=1
 
 # Env value with shell metacharacters: treated as data, rejected, never executed
 setup
@@ -177,7 +179,7 @@ out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
 # Uncertain VM start: start takes effect but exits nonzero; trap must attempt cleanup
 setup
 out="$(STUB_START_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
-[ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" && printf '%s' "$out" | grep -q 'VM RUNNING after uncertain start' \
+[ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" && printf '%s' "$out" | grep -q 'uncertain start reconciled as RUNNING' \
   && ok "uncertain start cleanup attempted" || bad "uncertain start (rc=$rc, no stop attempted)"
 
 # Stop cap cannot be set: drill must die before starting the VM
@@ -185,6 +187,32 @@ setup
 out="$(STUB_SCHED_CAP_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'stop cap set failed' && ! grep -q 'instances start' "$WORK/calls.log" \
   && ok "stop cap failure blocks VM start" || bad "stop cap failure (rc=$rc)"
+
+# EnvironmentFiles with ignore_errors=yes must be rejected
+setup
+expect_fail "unit ignore_errors=yes" "cannot parse unit" STUB_UNIT_IGNORE_ERRORS=1
+
+# Root hash denied (SSH user cannot read /proc/<pid>/exe)
+setup
+expect_fail "hash denied" "pre-drill process proof failed" STUB_HASH_DENY=1
+
+# Delayed start: first status TERMINATED, later RUNNING — must stop it
+setup
+out="$(STUB_DELAYED_START=1 STUB_START_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" && printf '%s' "$out" | grep -q 'uncertain start reconciled as RUNNING' \
+  && ok "delayed start reconciled and stopped" || bad "delayed start (rc=$rc)"
+
+# Cap write applied but response lost: inspect, clear, verify, release; no start
+setup
+out="$(STUB_SCHED_CAP_LOST=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'stop cap set failed' && ! grep -q 'instances start' "$WORK/calls.log" && [ ! -f "$WORK/sched-cap" ] \
+  && ok "cap write lost: cleared and released, no start" || bad "cap write lost (rc=$rc)"
+
+# Describe failed after cap write: clear, verify, release; no start
+setup
+out="$(STUB_SCHED_DESCRIBE_FAIL_AFTER_CAP=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'stop cap describe failed' && ! grep -q 'instances start' "$WORK/calls.log" && [ ! -f "$WORK/sched-cap" ] \
+  && ok "cap describe failure clears and releases, no start" || bad "cap describe failure (rc=$rc)"
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
