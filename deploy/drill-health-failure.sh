@@ -42,6 +42,7 @@ RESERVATION_GENERATION=""
 RESERVATION_HELD=0
 VM_STARTED=0
 VM_START_ATTEMPTED=0
+START_UNVERIFIED=0
 START_OPERATION_NAME=""
 START_REQUESTED_AT=""
 CLEANUP_DONE=0
@@ -163,6 +164,30 @@ wait_for_start_outcome() {
 reconcile_uncertain_start() {
   wait_for_start_outcome "${START_RECONCILE_ATTEMPTS:-12}" "${START_RECONCILE_SLEEP_SECS:-5}"
 }
+
+# After stopping a VM that appeared RUNNING without attributable operation
+# evidence, retain the cap and reservation until the exact start operation is
+# found and terminal. A terminated VM alone cannot prove a delayed start ended.
+confirm_start_operation_terminal() {
+  local attempts="${START_TERMINAL_ATTEMPTS:-12}" sleep_secs="${START_TERMINAL_SLEEP_SECS:-5}"
+  local attempt=0 op_state status
+  while [ "$attempt" -lt "$attempts" ]; do
+    if [ -z "$START_OPERATION_NAME" ]; then
+      find_start_operation || { sleep "$sleep_secs"; attempt=$((attempt + 1)); continue; }
+    fi
+    op_state="$(start_operation_state 2>/dev/null)" || op_state="unknown"
+    case "$op_state" in
+      done-ok|done-error)
+        status="$(gcloud compute instances describe "$TARGET_INSTANCE" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null)" || return 1
+        [ "$status" = TERMINATED ] && return 0
+        return 1 ;;
+      pending) ;;
+      *) START_OPERATION_NAME="" ;;
+    esac
+    sleep "$sleep_secs"; attempt=$((attempt + 1))
+  done
+  return 1
+}
 cleanup_vm_and_release() { # cleanup_vm_and_release <context>
   local ctx="$1"
   [ "$CLEANUP_DONE" = 1 ] && return 0
@@ -174,7 +199,8 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
       state="$(reconcile_uncertain_start)"
       case "$state" in
         terminated) state="TERMINATED"; log "drill: uncertain start reconciled as definitively failed ($ctx); skipping stop" ;;
-        running|running-unverified) state="RUNNING"; log "drill: uncertain start reconciled as RUNNING ($ctx); stopping" ;;
+        running) state="RUNNING"; log "drill: uncertain start reconciled as RUNNING ($ctx); stopping" ;;
+        running-unverified) START_UNVERIFIED=1; state="RUNNING"; log "drill: start attribution unresolved but VM is RUNNING ($ctx); stopping and retaining cap + lease" ;;
         *) log "drill: uncertain start unresolved after 60s ($ctx); lease + stop cap retained"; return 1 ;;
       esac
     else
@@ -201,6 +227,10 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
     sleep 5; waited=$((waited + 5))
   done
   [ "$status" = "TERMINATED" ] || { log "drill: VM not TERMINATED after 120s ($ctx); reservation retained"; return 1; }
+  if [ "$START_UNVERIFIED" = 1 ]; then
+    confirm_start_operation_terminal || { log "drill: VM stopped, but start operation is not confirmed terminal ($ctx); cap + lease retained"; return 1; }
+    START_UNVERIFIED=0
+  fi
   verify_lease "before $ctx scheduling clear"
   gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
@@ -386,7 +416,7 @@ case "$START_OUTCOME" in
       find_start_operation || die "confirmed start operation could not be retained for evidence"
     fi
     VM_STARTED=1; log "[OK] VM start operation completed: $START_OPERATION_NAME" ;;
-  running-unverified) VM_STARTED=1; die "VM is running but its start operation is not confirmed; cleanup will stop it" ;;
+  running-unverified) VM_STARTED=1; START_UNVERIFIED=1; die "VM is running but its start operation is not confirmed; cleanup will stop it and retain cap + lease until reconciliation" ;;
   terminated) die "GCE start operation definitively failed; VM remains TERMINATED" ;;
   *) die "VM start outcome unknown; stop cap and reservation retained for reconciliation" ;;
 esac
@@ -444,7 +474,7 @@ sudo_cmd() { # sudo_cmd <runas> <argv...>
 probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
   local runtime_cmd="$1" probe_cmd
   probe_cmd="$(printf '%s' "$runtime_cmd" | sed 's/^sudo -n -u /sudo -n -l -u /')"
-  remote_assert "$probe_cmd" || die "sudo probe denied for runtime argv: $runtime_cmd"
+  remote_assert "$probe_cmd" >/dev/null || die "sudo probe denied for runtime argv: $runtime_cmd"
 }
 
 # Read the env file once with privilege, remotely; parse as data
@@ -514,8 +544,9 @@ process_digest() {
   hash_cmd="$(sudo_cmd root /usr/bin/sha256sum "/proc/$pid/exe")"
   probe_sudo_cmd "$hash_cmd" || return 1
   digest="$(remote_assert "$hash_cmd")" || return 1
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-  printf '%s' "$digest"
+  [[ "$digest" =~ ^([0-9a-f]{64})[[:space:]]+(/proc/[0-9]+/exe)$ ]] || return 1
+  [ "${BASH_REMATCH[2]}" = "/proc/$pid/exe" ] || return 1
+  printf '%s' "${BASH_REMATCH[1]}"
 }
 PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed"
 log "pre-drill process digest=$PRE_DIGEST"
@@ -556,6 +587,7 @@ CANARY_ID="snap-drill-${RESERVATION_RUN_ID}-$(python3 -c 'import secrets; print(
 # canary is written, and record the end offset from that same fd.
 CANARY_CMD="$(sudo_cmd "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH" "$CANARY_ID")"
 probe_sudo_cmd "$CANARY_CMD"
+verify_lease "before canary append after sudo probe"
 remote_assert "$CANARY_CMD <<'PYEOF'
 import json, os, sys
 path, canary_id = sys.argv[1], sys.argv[2]

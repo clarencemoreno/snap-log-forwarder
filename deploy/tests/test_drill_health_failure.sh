@@ -86,6 +86,7 @@ case "$cmd" in
     if [ "$STUB_SUDO_WRONG_SVC" = 1 ] && [[ "$cmd" == *"-u snap -- /usr/bin/python3"* ]]; then exit 1; fi
     if [ "$STUB_SUDO_DENY_HASH" = 1 ] && [[ "$cmd" == *"/usr/bin/sha256sum /proc/123/exe"* ]]; then exit 1; fi
     if [ "$STUB_SUDO_WRONG_HASH_ARG" = 1 ] && [[ "$cmd" == *"/usr/bin/sha256sum /proc/"* ]] && [[ "$cmd" != *"/proc/1/exe"* ]]; then exit 1; fi
+    echo "$cmd"
     exit 0 ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p ActiveState --value "*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo active ;;
@@ -94,7 +95,8 @@ case "$cmd" in
   "sudo -n -u root -- /usr/bin/sha256sum /proc/"*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"
     [ "$STUB_HASH_DENY" = 1 ] && exit 1
-    echo "$STUB_DIGEST" ;;
+    target="${cmd##*sha256sum }"
+    echo "$STUB_DIGEST  $target" ;;
   "sudo -n -u root -- /usr/bin/python3 - "*)
     runtime="$(printf '%s\n' "$cmd" | sed -n '1s/ <<.*//p')"
     printf '%s\n' "$runtime" >>"$WORK/sudo-runs.log"
@@ -284,6 +286,15 @@ out="$(env STUB_START_NO_OP=1 STUB_START_FAIL=1 STUB_OPS_LIST_FAIL=1 START_WAIT_
   && ! grep -q -- '--clear-max-run-duration' "$WORK/calls.log" \
   && ! grep -q 'reservation release' "$WORK/calls.log" && [ -f "$WORK/sched-cap" ] \
   && ok "operation lookup failure retains lease and cap" || bad "operation lookup failure (rc=$rc)"
+
+# If the VM is running but the start cannot be attributed, stop it for safety
+# but retain the cap and lease until an exact start operation reaches DONE.
+setup
+out="$(env STUB_START_FAIL=1 STUB_OPS_LIST_FAIL=1 START_WAIT_ATTEMPTS=2 START_WAIT_SLEEP_SECS=0.01 START_TERMINAL_ATTEMPTS=2 START_TERMINAL_SLEEP_SECS=0.01 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" \
+  && ! grep -q -- '--clear-max-run-duration' "$WORK/calls.log" \
+  && ! grep -q 'reservation release' "$WORK/calls.log" && [ -f "$WORK/sched-cap" ] \
+  && ok "unverified running start stops and retains cap + lease" || bad "unverified running start (rc=$rc)"
 
 # An unrelated instance INSERT operation is not a successful start operation
 setup
