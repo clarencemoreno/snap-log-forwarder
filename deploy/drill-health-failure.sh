@@ -41,6 +41,7 @@ RESERVATION_RUN_ID=""
 RESERVATION_GENERATION=""
 RESERVATION_HELD=0
 VM_STARTED=0
+CLEANUP_DONE=0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
 die() { log "drill: $*"; exit 2; }
@@ -52,8 +53,12 @@ verify_lease() { # verify_lease <context>
 }
 
 # One fail-closed cleanup path, used by the trap and by step 6.
+# Runs at most once: the EXIT trap must not retry a release after a
+# failed cleanup attempt.
 cleanup_vm_and_release() { # cleanup_vm_and_release <context>
   local ctx="$1"
+  [ "$CLEANUP_DONE" = 1 ] && return 0
+  CLEANUP_DONE=1
   verify_lease "before $ctx stop"
   gcloud compute instances stop "$TARGET_INSTANCE" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
@@ -71,11 +76,15 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
     --clear-termination-time --clear-max-run-duration --quiet >>"$LOG_FILE" 2>&1 \
     || { log "drill: scheduling clear failed ($ctx); reservation retained"; return 1; }
-  local sched
-  sched="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+  # A failed describe is an error, not empty output: parse a successful
+  # structured response and confirm both schedule fields are clear.
+  local sched_json
+  sched_json="$(gcloud compute instances describe "$TARGET_INSTANCE" \
     --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
-    --format='value(scheduling.terminationTime,scheduling.maxRunDuration)' 2>/dev/null || true)"
-  [ -z "$sched" ] || { log "drill: termination schedule still present ($sched); reservation retained"; return 1; }
+    --format='json(scheduling)' 2>>"$LOG_FILE")" \
+    || { log "drill: scheduling describe failed ($ctx); reservation retained"; return 1; }
+  python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; sys.exit(0 if not s.get("terminationTime") and not s.get("maxRunDuration") else 1)' <<<"$sched_json" \
+    || { log "drill: termination schedule still present ($sched_json); reservation retained"; return 1; }
   verify_lease "before $ctx release"
   python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
     --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION" \
@@ -168,48 +177,94 @@ gcloud compute instances start "$TARGET_INSTANCE" \
 VM_STARTED=1
 log "[OK] VM started"
 
-# Command-specific sudo: require each privileged command the drill uses.
-remote_assert "sudo -n -l" >"$EVIDENCE_DIR/sudo-list" \
-  || die "cannot query sudo -n -l for $SNAP_SSH_USER"
-for _cmd in "sha256sum /proc" "systemctl show" "awk" "python3" "tee -a" "sudo -n -u"; do
-  grep -q "$_cmd" "$EVIDENCE_DIR/sudo-list" \
-    || die "sudo -n -l does not allow required command: $_cmd"
-done
-log "[OK] command-specific sudo -n verified"
+# Quote a value for safe interpolation into a remote command.
+q() { python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$1"; }
 
 # Resolve config from the unit, never from a hardcoded env path.
-remote_assert "systemctl show -p EnvironmentFiles -p User --value $SERVICE_NAME" \
-  >"$EVIDENCE_DIR/unit" || die "cannot query unit EnvironmentFiles/User"
-ENV_FILE="$(awk -F= '/^EnvironmentFiles=/{print $2; exit}' "$EVIDENCE_DIR/unit" | awk '{print $1}')"
-SVC_USER="$(awk -F= '/^User=/{print $2; exit}' "$EVIDENCE_DIR/unit")"
-[ "$ENV_FILE" = "$EXPECTED_ENV_FILE" ] || die "unit EnvironmentFile is $ENV_FILE, expected $EXPECTED_ENV_FILE"
-[ -n "$SVC_USER" ] || die "unit User is empty"
+# Parse named properties (no --value): require exactly one approved
+# staging EnvironmentFile and a nonempty unit user.
+remote_assert "systemctl show -p EnvironmentFiles -p User $SERVICE_NAME" \
+  >"$EVIDENCE_DIR/unit-raw" \
+  || die "cannot query unit EnvironmentFiles/User"
+python3 - "$EXPECTED_ENV_FILE" "$EVIDENCE_DIR/unit-raw" <<'PY' >"$EVIDENCE_DIR/unit" \
+  || die "cannot parse unit EnvironmentFiles/User"
+import sys
+props = {}
+for line in open(sys.argv[2]):
+    if "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    props.setdefault(k, []).append(v.strip())
+env_files = props.get("EnvironmentFiles", [])
+if len(env_files) != 1 or env_files[0] != sys.argv[1]:
+    sys.exit(f"unit EnvironmentFiles {env_files!r}, expected exactly [{sys.argv[1]}]")
+users = props.get("User", [])
+if len(users) != 1 or not users[0]:
+    sys.exit(f"unit User {users!r}, expected exactly one nonempty value")
+print(f"ENV_FILE={env_files[0]}")
+print(f"SVC_USER={users[0]}")
+PY
+# shellcheck disable=SC1091
+. "$EVIDENCE_DIR/unit"
 log "[OK] unit EnvironmentFile=$ENV_FILE User=$SVC_USER"
 
-# Read the env file once with privilege; parse as data, reject
-# missing/duplicate/ambiguous keys.
-remote_assert "sudo -n cat $ENV_FILE" >"$EVIDENCE_DIR/env" \
-  || die "cannot read $ENV_FILE with sudo -n"
-python3 - "$EVIDENCE_DIR/env" <<'PY' >"$EVIDENCE_DIR/config" \
-  || die "staging env file is missing/duplicate/ambiguous"
+# Command-specific sudo authorization: parse the actual allowed
+# commands (not substring grep), in memory — never retain sudo -l
+# output in evidence. Fail before the deploy if any is missing.
+remote_assert "sudo -n -l" >"$EVIDENCE_DIR/sudo-raw" \
+  || die "cannot query sudo -n -l for $SNAP_SSH_USER"
+python3 - "$SVC_USER" "$ENV_FILE" "$EVIDENCE_DIR/sudo-raw" <<'PY' \
+  || die "sudo -n -l does not allow every required command"
+import sys
+svc_user, env_file = sys.argv[1], sys.argv[2]
+entries = []
+for line in open(sys.argv[3]):
+    line = line.strip()
+    if not line or line.startswith("User ") or line.startswith("Matching Defaults"):
+        continue
+    for part in line.split(", "):
+        part = part.strip()
+        # Strip (RUNAS) and TAG: prefixes.
+        while part.startswith("("):
+            part = part[part.index(")") + 1:].strip()
+        while ":" in part and part.split(":", 1)[0].isupper():
+            part = part.split(":", 1)[1].strip()
+        entries.append(part)
+def has(token):
+    return any(e.split(None, 1)[0] == token for e in entries)
+for token in ("sha256sum", "systemctl", "awk", "python3", "cat"):
+    if not has(token):
+        sys.exit(f"sudo -n -l missing required command: {token}")
+if not any(e.startswith(f"sudo -n -u {svc_user} python3") for e in entries):
+    sys.exit(f"sudo -n -l missing service-user canary append for {svc_user}")
+if not any(e.startswith(f"sudo -n python3") or e.startswith("sudo -n cat") for e in entries):
+    sys.exit("sudo -n -l missing privileged env-file read")
+PY
+rm -f "$EVIDENCE_DIR/sudo-raw"
+log "[OK] command-specific sudo -n verified"
+
+# Read the env file once with privilege, remotely; parse as data
+# (never source/eval, never retain raw contents in evidence).
+remote_assert "sudo -n python3 - $(q "$ENV_FILE") <<'PYEOF'
 import sys
 seen = {}
 for line in open(sys.argv[1]):
     line = line.strip()
-    if not line or line.startswith("#") or "=" not in line:
+    if not line or line.startswith('#') or '=' not in line:
         continue
-    k, v = line.split("=", 1)
+    k, v = line.split('=', 1)
     if k in seen:
-        sys.exit(f"duplicate env key: {k}")
+        sys.exit(f'duplicate env key: {k}')
     seen[k] = v
-for k in ("SOURCE_PATHS", "CHECKPOINT_PATH", "GCL_PROJECT_ID", "GCL_LOG_NAME"):
+for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME'):
     if k not in seen:
-        sys.exit(f"missing env key: {k}")
-print(f"SOURCE_PATHS={seen['SOURCE_PATHS']}")
-print(f"CHECKPOINT_PATH={seen['CHECKPOINT_PATH']}")
-print(f"GCL_PROJECT_ID={seen['GCL_PROJECT_ID']}")
-print(f"GCL_LOG_NAME={seen['GCL_LOG_NAME']}")
-PY
+        sys.exit(f'missing env key: {k}')
+print(f\"SOURCE_PATHS={seen['SOURCE_PATHS']}\")
+print(f\"CHECKPOINT_PATH={seen['CHECKPOINT_PATH']}\")
+print(f\"GCL_PROJECT_ID={seen['GCL_PROJECT_ID']}\")
+print(f\"GCL_LOG_NAME={seen['GCL_LOG_NAME']}\")
+PYEOF" >"$EVIDENCE_DIR/config" \
+  || die "staging env file is missing/duplicate/ambiguous or unreadable"
 # shellcheck disable=SC1091
 . "$EVIDENCE_DIR/config"
 [ "$GCL_PROJECT_ID" = "$EXPECTED_GCL_PROJECT" ] || die "GCL_PROJECT_ID=$GCL_PROJECT_ID, expected staging $EXPECTED_GCL_PROJECT"
@@ -219,14 +274,19 @@ SOURCE_PATH="$(printf '%s' "$SOURCE_PATHS" | awk -F, '{print $1}')"
 log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH project=$GCL_PROJECT_ID log=$GCL_LOG_NAME"
 
 # Process proof: ActiveState + numeric MainPID + digest of /proc/<pid>/exe.
+# Capture sha256sum success directly (pipefail); validate exactly 64
+# hex characters before comparing pre/post digests.
 process_digest() {
-  remote_assert "set -eu
+  local digest
+  digest="$(remote_assert "set -o pipefail; set -eu
 state=\$(systemctl show -p ActiveState --value $SERVICE_NAME)
 [ \"\$state\" = active ] || exit 31
 pid=\$(systemctl show -p MainPID --value $SERVICE_NAME)
 case \"\$pid\" in ''|*[!0-9]*) exit 32;; esac
 [ \"\$pid\" -gt 0 ] || exit 33
-sha256sum /proc/\$pid/exe | awk '{print \$1}'"
+sha256sum /proc/\$pid/exe | cut -d' ' -f1")" || return 1
+[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+printf '%s' "$digest"
 }
 PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed"
 log "pre-drill process digest=$PRE_DIGEST"
@@ -261,56 +321,85 @@ log "[5/7] Canary under the same reservation"
 verify_lease "before canary append"
 CANARY_ID="snap-drill-${RESERVATION_RUN_ID}-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 # Append as the service UID to the existing regular non-symlink source
-# with O_APPEND|O_NOFOLLOW and no O_CREAT; validate the final line
-# first; record dev:ino and end byte.
-remote_assert "sudo -n -u $SVC_USER python3 - $SOURCE_PATH $CHECKPOINT_PATH $SVC_USER $CANARY_ID <<'PYEOF'
+# with O_APPEND|O_NOFOLLOW and no O_CREAT. Verify the opened fd's
+# device/inode matches the pre-open file, require the prior final
+# line to be newline-terminated valid JSON, loop until the whole
+# canary is written, and record the end offset from that same fd.
+remote_assert "sudo -n -u $SVC_USER python3 - $(q "$SOURCE_PATH") $CANARY_ID <<'PYEOF'
 import json, os, sys
-path, ckpt_path, user, canary_id = sys.argv[1:5]
+path, canary_id = sys.argv[1], sys.argv[2]
 st = os.lstat(path)
 if not os.path.isfile(path) or os.path.islink(path):
     sys.exit(34)
 with open(path, 'rb') as f:
     f.seek(0, os.SEEK_END); size = f.tell()
-    f.seek(max(0, size - 4096))
-    tail = f.read().splitlines()
-    if tail:
-        try: json.loads(tail[-1])
+    if size:
+        f.seek(max(0, size - 4096))
+        tail = f.read()
+        if not tail.endswith(b'\n'):
+            sys.exit(35)
+        try: json.loads(tail.rstrip(b'\n').splitlines()[-1])
         except Exception: sys.exit(35)
 fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
 try:
-    os.write(fd, (json.dumps({'canary_id': canary_id, 'level': 'INFO', 'msg': 'drill canary'}) + '\n').encode())
+    fst = os.fstat(fd)
+    if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+        sys.exit(36)
+    data = (json.dumps({'canary_id': canary_id, 'level': 'INFO', 'msg': 'drill canary'}) + '\n').encode()
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+    end = os.fstat(fd).st_size
 finally:
     os.close(fd)
-st2 = os.lstat(path)
-print(f\"{st.st_dev}:{st.st_ino} {st2.st_size}\")
+print(f\"{fst.st_dev}:{fst.st_ino} {end}\")
 PYEOF" >"$EVIDENCE_DIR/canary-append" \
-  || die "canary append failed (source missing/symlink, bad final line, or not writable as service user)"
+  || die "canary append failed (source missing/symlink/replaced, bad final line, or not writable as service user)"
 read -r CANARY_DEV_INO END_BYTE <"$EVIDENCE_DIR/canary-append"
 log "canary $CANARY_ID appended to $SOURCE_PATH ($CANARY_DEV_INO) end_byte=$END_BYTE"
 
+# Require the exact Cloud Logging record: canary ID and source label.
 LOG_SEEN=0; WAITED=0
 while [ "$WAITED" -lt 120 ]; do
   if gcloud logging read \
     "logName=projects/$GCL_PROJECT_ID/logs/$GCL_LOG_NAME AND jsonPayload.canary_id=\"$CANARY_ID\"" \
     --project="$GCL_PROJECT_ID" --freshness=10m --limit=1 \
-    --format='value(timestamp)' 2>/dev/null | grep -q .; then LOG_SEEN=1; break; fi
+    --format='json' 2>/dev/null >"$EVIDENCE_DIR/logging-record.json" \
+    && python3 - "$CANARY_ID" "$SOURCE_PATH" "$EVIDENCE_DIR/logging-record.json" <<'PY'
+import json, sys
+canary_id, source, path = sys.argv[1:4]
+try:
+    rec = json.load(open(path))
+except Exception:
+    sys.exit(1)
+if isinstance(rec, list):
+    rec = rec[0] if rec else {}
+payload = rec.get("jsonPayload", {})
+if payload.get("canary_id") != canary_id:
+    sys.exit(1)
+if rec.get("labels", {}).get("source") != source:
+    sys.exit(1)
+PY
+  then LOG_SEEN=1; break; fi
   sleep 5; WAITED=$((WAITED + 5))
 done
 [ "$LOG_SEEN" = 1 ] || die "no exact Cloud Logging record for canary $CANARY_ID within 120s"
 
+# Checkpoint must match by source path AND file_id (dev:ino), and
+# reach the canary's end byte; a rotated/truncated source fails.
 CKPT_OK=0; WAITED=0
 while [ "$WAITED" -lt 120 ]; do
-  _ckpt="$(remote_assert "python3 - $CHECKPOINT_PATH $SOURCE_PATH $CANARY_DEV_INO <<'PYEOF'
-import json, os, sys
+  _ckpt="$(remote_assert "python3 - $(q "$CHECKPOINT_PATH") $(q "$SOURCE_PATH") $CANARY_DEV_INO <<'PYEOF'
+import json, sys
 d = json.load(open(sys.argv[1]))['sources']
 for k, v in d.items():
-    if k == sys.argv[2] and f\"{os.stat(sys.argv[2]).st_dev}:{os.stat(sys.argv[2]).st_ino}\" == sys.argv[3]:
+    if k == sys.argv[2] and v.get('file_id') == sys.argv[3]:
         print(v['offset']); break
 PYEOF" 2>/dev/null || true)"
   [ -n "$_ckpt" ] && [ "$_ckpt" -ge "$END_BYTE" ] && { CKPT_OK=1; break; }
   sleep 5; WAITED=$((WAITED + 5))
 done
-[ "$CKPT_OK" = 1 ] || die "checkpoint for $SOURCE_PATH did not reach end byte $END_BYTE (last=$_ckpt)"
+[ "$CKPT_OK" = 1 ] || die "checkpoint for $SOURCE_PATH (file_id $CANARY_DEV_INO) did not reach end byte $END_BYTE (last=$_ckpt)"
 log "[OK] forwarding resumed: exact Cloud Logging record + checkpoint >= $END_BYTE"
 
 # --- Step 6: stop, confirm TERMINATED, release ------------------------------
