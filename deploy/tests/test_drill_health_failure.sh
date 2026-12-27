@@ -124,9 +124,9 @@ PYEOF
     printf '%s\n' '{"canary_id":"x","level":"INFO","msg":"seed"}' >>"$src"
     python3 -c "import os,sys; s=os.stat(sys.argv[1]); print(f'{s.st_dev}:{s.st_ino} {s.st_size}')" "$src" ;;
   *"systemctl show -p EnvironmentFiles"*)
-    if [ "$STUB_UNIT_DUP" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nEnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nUser=snap\n'
-    elif [ "$STUB_UNIT_NO_USER" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=no)\nUser=\n'
-    elif [ "$STUB_UNIT_IGNORE_ERRORS" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env (ignore_errors=yes)\nUser=snap\n'
+    if [ "$STUB_UNIT_DUP" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nEnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nUser=snap\n'
+    elif [ "$STUB_UNIT_NO_USER" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nUser=\n'
+    elif [ "$STUB_UNIT_IGNORE_ERRORS" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=yes)\nUser=snap\n'
     else printf 'EnvironmentFiles=%s (ignore_errors=no)\nUser=%s\n' "$STUB_ENV_FILE" "$STUB_SVC_USER"; fi ;;
   *"checkpoints.json"*"PYEOF"*) [ "$STUB_CKPT_MISMATCH" = 1 ] && exit 1; echo "$STUB_CKPT" ;;
   *) echo "stub ssh: $cmd" >&2; exit 1 ;;
@@ -156,7 +156,7 @@ EOF
   export STUB_SUDO_DENY=0 STUB_SUDO_WRONG_RUNAS=0 STUB_SUDO_WRONG_SVC=0
   export STUB_SUDO_DENY_HASH=0 STUB_SUDO_WRONG_HASH_ARG=0 STUB_HASH_DENY=0
   export STUB_DIGEST=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-  export STUB_ENV="$WORK/state/env" STUB_ENV_FILE=/etc/snap-staging/env STUB_SVC_USER=snap
+  export STUB_ENV="$WORK/state/env" STUB_ENV_FILE=/etc/default/snap-log-forwarder-staging STUB_SVC_USER=snap
   export STUB_CKPT=999999 STUB_UNIT_DUP=0 STUB_UNIT_NO_USER=0 STUB_UNIT_IGNORE_ERRORS=0
   export COMPILER_VM_RESERVATION_HELPER="$WORK/helper.py"
   export EVIDENCE_BASE="$WORK/evidence"
