@@ -297,11 +297,68 @@ export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemor
 make drill-health-failure-staging
 ```
 
-It acquires the reservation (`--app snap`), starts the VM, runs
-`deploy.sh` directly with `HEALTH_CHECK_CMD='false'` (expect
-non-zero exit + `rollback=restored`), stops/releases, then restores
-via `make deploy-cloud-shell-staging-main` (confirm `DEPLOY`
-promptly). Evidence: `evidence/phase2-rerun/2.8-health-failure-drill.log`.
+It acquires the reservation (`--app snap`), sets and verifies an
+independent GCE STOP cap (`--max-run-duration=900s` with
+`--instance-termination-action=STOP`, confirmed via `describe` —
+`maxRunDuration` is a Duration object with `seconds`/`nanos`, not a
+scalar string; the reservation deadline is advisory, not an automatic
+shutdown), starts the VM, resolves
+staging config from the unit's effective `EnvironmentFiles` (never a
+hardcoded env path or the VM project) as JSON data — parsed, never
+sourced — runs `deploy.sh` directly with
+`HEALTH_CHECK_CMD='false'`, then verifies forwarding resumed with a
+canary appended as the service UID to the configured source (exact
+Cloud Logging record + checkpoint reaching the canary's end byte),
+then stops/releases. Evidence goes to a private `mktemp -d`
+directory under `evidence/phase2-rerun/2.8-drill.XXXXXX/` (drill log
+`drill.log`, deploy transcript `deploy.log`).
+
+Pass criteria (all required, parsed only from this run's transcript):
+
+- deploy exit non-zero, exact `install: health check failed for
+  sha=<SHA>`, and `INSTALL_RESULT rollback=restored`
+- service `ActiveState=active` with numeric nonzero `MainPID` before
+  and after; SHA-256 of `/proc/<MainPID>/exe` (exactly 64 hex chars,
+  captured with `pipefail`) identical before/after
+- unit has exactly one approved staging `EnvironmentFile` (the
+  `EnvironmentFiles=` suffix is parsed: path must match exactly and
+  `ignore_errors` must be `no`) and a nonempty `User`; exact
+  `sudo -n -l -u <runas> -- <absolute argv>` probes for each required
+  invocation (root hash/systemctl/env/checkpoint, service-user
+  canary) before the deploy; env parsed as data with no
+  missing/duplicate keys, and `GCL_PROJECT_ID`/`GCL_LOG_NAME` match
+  the approved staging sink
+- canary ID (reservation run ID + random suffix) appended as the
+  service UID with `O_APPEND|O_NOFOLLOW` (no `O_CREAT`) to the
+  existing regular non-symlink source, fd device/inode verified
+  against the pre-open file, prior final line newline-terminated
+  valid JSON; the exact Cloud Logging record (canary ID +
+  `labels.source` (the source basename) is present, and the checkpoint entry matching
+  both source path and `file_id` (`st_dev:st_ino`) reaches the
+  canary's end byte
+- VM `TERMINATED`, termination time and max run duration both
+  absent (a failed scheduling `describe` is an error, not empty
+  output), reservation released with the exact run ID/generation
+
+Fail-closed cleanup: the lease is re-verified before every
+lifecycle/scheduling mutation, including the error trap. Cleanup
+runs at most once — the EXIT trap never retries a release after a
+failed cleanup. If the VM start result is uncertain (API accepted
+but the response was lost), cleanup polls instance status and zonal
+operations until the start is definitively complete (RUNNING) or
+definitively failed (TERMINATED with no operation in flight) — a
+first TERMINATED describe is not proof no start is queued — then
+stops it if running/transitioning, skips the stop if already
+TERMINATED, and retains the lease if unresolved. If a stop-cap
+set/describe/verify fails, the drill inspects the VM and schedule
+under the lease: if confirmed TERMINATED it clears the possibly
+applied cap, verifies both schedule fields absent, then releases;
+otherwise it retains lease + cap. If stop,
+TERMINATED confirmation, scheduling clear, or release is uncertain,
+the reservation is **retained** — do not force-release; reconcile
+with the exact run ID/generation from the drill log first.
+Limit: SIGKILL/host loss bypasses shell traps; the verified GCE
+`--max-run-duration` STOP cap is the external bound in that case.
 Debug fallback: run those steps manually in the same order — never
 hold the drill reservation while invoking the wrapper, which
 acquires its own.
