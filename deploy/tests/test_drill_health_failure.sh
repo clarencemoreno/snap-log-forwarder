@@ -68,7 +68,7 @@ case "$*" in
     [ "${STUB_START_NO_OP:-}" = 1 ] || echo op-start-1 ;;
   *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; rm -f "$WORK/delayed-start" "$WORK/delayed-seen"; echo stopped ;;
   *"set-scheduling"*) echo "set-scheduling $*" >>"$WORK/calls.log"; case "$*" in *"--clear-max-run-duration"*) rm -f "$WORK/sched-cap" ;; *"--max-run-duration"*) if [ "${STUB_SCHED_CAP_FAIL:-}" = 1 ]; then echo "cap rejected" >&2; exit 1; fi; echo 900 >"$WORK/sched-cap"; if [ "${STUB_SCHED_CAP_LOST:-}" = 1 ]; then echo "response lost" >&2; exit 1; fi ;; esac; echo cleared ;;
-  *"start-iap-tunnel"*) python3 -c "import socket,sys,time; p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(1); time.sleep(30)" "${@: -1}" & ;;
+  *"start-iap-tunnel"*) if [ "${STUB_TUNNEL_EARLY_EXIT:-}" = 1 ]; then echo "stub tunnel: IAP auth failed" >&2; exit 3; fi; if [ "${STUB_TUNNEL_NO_BIND:-}" = 1 ]; then /bin/sleep 30; exit 0; fi; exec python3 -c "import socket,sys,time; time.sleep(float(sys.argv[2])); p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(64); time.sleep(30)" "${@: -1}" "${STUB_TUNNEL_DELAY_SECS:-0}" ;;
   *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': 'app.jsonl'}}))" "$cid"; else exit 1; fi ;;
   *) echo "stub gcloud: $*" >&2; exit 1 ;;
 esac
@@ -78,6 +78,15 @@ EOF
 cmd=""
 for arg in "$@"; do cmd="$arg"; done
 case "$cmd" in
+  true)
+    printf 'true\n' >>"$WORK/ssh-true.log"
+    if [ "${STUB_SSH_AUTH_DENY:-}" = 1 ]; then echo "Permission denied (publickey)" >&2; exit 255; fi
+    if [ "${STUB_SSH_REFUSED:-}" = 1 ]; then echo "Connection refused" >&2; exit 255; fi
+    if [ -n "${STUB_SSH_DELAYED_AUTH_N:-}" ]; then
+      n="$(wc -l <"$WORK/ssh-true.log" | tr -d ' ')"
+      if [ "$n" -le "$STUB_SSH_DELAYED_AUTH_N" ]; then echo "Permission denied (publickey)" >&2; exit 255; fi
+    fi
+    exit 0 ;;
   "sudo -n -l -u "*)
     normalized="$(printf '%s' "$cmd" | sed 's/^sudo -n -l -u /sudo -n -u /')"
     printf '%s\n' "$normalized" >>"$WORK/sudo-probes.log"
@@ -124,6 +133,7 @@ PYEOF
     printf '%s\n' '{"canary_id":"x","level":"INFO","msg":"seed"}' >>"$src"
     python3 -c "import os,sys; s=os.stat(sys.argv[1]); print(f'{s.st_dev}:{s.st_ino} {s.st_size}')" "$src" ;;
   *"systemctl show -p EnvironmentFiles"*)
+    printf '%s\n' "$cmd" >>"$WORK/ssh-cmds.log"
     if [ "$STUB_UNIT_DUP" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nEnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nUser=snap\n'
     elif [ "$STUB_UNIT_NO_USER" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=no)\nUser=\n'
     elif [ "$STUB_UNIT_IGNORE_ERRORS" = 1 ]; then printf 'EnvironmentFiles=/etc/default/snap-log-forwarder-staging (ignore_errors=yes)\nUser=snap\n'
@@ -160,6 +170,9 @@ EOF
   export STUB_CKPT=999999 STUB_UNIT_DUP=0 STUB_UNIT_NO_USER=0 STUB_UNIT_IGNORE_ERRORS=0
   export COMPILER_VM_RESERVATION_HELPER="$WORK/helper.py"
   export EVIDENCE_BASE="$WORK/evidence"
+  export IAP_READY_DEADLINE_SECS=6 IAP_READY_POLL_SECS=1
+  export STUB_TUNNEL_DELAY_SECS=0 STUB_TUNNEL_EARLY_EXIT=0 STUB_TUNNEL_NO_BIND=0
+  export STUB_SSH_AUTH_DENY=0 STUB_SSH_REFUSED=0 STUB_SSH_DELAYED_AUTH_N=
   touch "$SNAP_SSH_KEY_FILE"
   cd "$WORK/repo" || exit 1
 }
@@ -315,6 +328,36 @@ setup
 out="$(STUB_SCHED_DESCRIBE_FAIL_AFTER_CAP=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'stop cap describe failed' && ! grep -q 'instances start' "$WORK/calls.log" && [ ! -f "$WORK/sched-cap" ] \
   && ok "cap describe failure clears and releases, no start" || bad "cap describe failure (rc=$rc)"
+
+# IAP/SSH readiness: delayed listener becomes ready, command runs once
+setup; STUB_TUNNEL_DELAY_SECS=2
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && [ "$(wc -l <"$WORK/ssh-cmds.log" | tr -d ' ')" -eq 1 ] \
+  && ok "delayed listener ready, command once" || { bad "delayed listener (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: delayed auth succeeds within deadline
+setup; STUB_SSH_DELAYED_AUTH_N=2
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" \
+  && ok "delayed auth ready" || { bad "delayed auth (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: early tunnel exit is detected and classified
+setup; STUB_TUNNEL_EARLY_EXIT=1
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'tunnel-exited' "$WORK"/evidence/2.8-drill.*/drill.log \
+  && ok "early tunnel exit classified" || { bad "early tunnel exit (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: denied auth fails with ssh-auth class
+setup; STUB_SSH_AUTH_DENY=1
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'ssh-auth' "$WORK"/evidence/2.8-drill.*/drill.log \
+  && ok "denied auth classified" || { bad "denied auth (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: port never opens, deadline expires
+setup; STUB_TUNNEL_NO_BIND=1
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'port-not-open' "$WORK"/evidence/2.8-drill.*/drill.log \
+  && ok "port-not-open deadline" || { bad "port-not-open (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
