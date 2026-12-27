@@ -29,9 +29,9 @@ EOF
 case "$*" in
   *"instances describe"*TERMINATED*) echo TERMINATED ;;
   *"instances describe"*"json(scheduling)"*) if [ "${STUB_SCHED_FAIL:-}" = 1 ]; then echo "describe failed" >&2; exit 1; fi; echo '{"scheduling": {}}' ;;
-  *"instances describe"*) echo "${STUB_VM_STATUS:-TERMINATED}" ;;
-  *"instances start"*) echo started ;;
-  *"instances stop"*) echo stopped ;;
+  *"instances describe"*) if [ -f "$WORK/vm-status" ]; then cat "$WORK/vm-status"; else echo "${STUB_VM_STATUS:-TERMINATED}"; fi ;;
+  *"instances start"*) echo "instances start" >>"$WORK/calls.log"; echo RUNNING >"$WORK/vm-status"; if [ "${STUB_START_FAIL:-}" = 1 ]; then echo "start took effect but response lost" >&2; exit 1; fi; echo started ;;
+  *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; echo stopped ;;
   *"set-scheduling"*) echo cleared ;;
   *"start-iap-tunnel"*) python3 -c "import socket,sys,time; p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(1); time.sleep(30)" "${@: -1}" & ;;
   *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': '/var/lib/snap-staging/incoming/app.jsonl'}}))" "$cid"; else exit 1; fi ;;
@@ -42,10 +42,10 @@ EOF
 #!/usr/bin/env bash
 cmd="${@: -1}"
 case "$cmd" in
-  *"sudo -n -l"*) printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (ALL) NOPASSWD: sha256sum, systemctl, awk, python3, cat, sudo -n -u snap python3, sudo -n python3"; if [ "${STUB_SUDO_DENY:-}" = 1 ]; then exit 1; fi ;;
+  *"sudo -n -l"*) if [ "${STUB_SUDO_WRONG_RUNAS:-}" = 1 ]; then printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (snap) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u snap python3, sudo -n python3"; elif [ "${STUB_SUDO_WRONG_SVC:-}" = 1 ]; then printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (ALL) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u other python3, sudo -n python3"; else printf '%s\n' "User $SNAP_SSH_USER may run the following commands:" "    (ALL) NOPASSWD: sha256sum, systemctl, python3, sudo -n -u snap python3, sudo -n python3"; fi; if [ "${STUB_SUDO_DENY:-}" = 1 ]; then exit 1; fi ;;
   *"systemctl show -p EnvironmentFiles"*) if [ "${STUB_UNIT_DUP:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env\nEnvironmentFiles=/etc/snap-staging/env\nUser=snap\n'; elif [ "${STUB_UNIT_NO_USER:-}" = 1 ]; then printf 'EnvironmentFiles=/etc/snap-staging/env\nUser=\n'; else printf 'EnvironmentFiles=%s\nUser=%s\n' "${STUB_ENV_FILE:-/etc/snap-staging/env}" "${STUB_SVC_USER:-snap}"; fi ;;
   *"sudo -n python3"*) python3 - "${STUB_ENV:-$WORK/state/env}" <<'PYEOF'
-import sys
+import json, sys
 seen = {}
 for line in open(sys.argv[1]):
     line = line.strip()
@@ -55,8 +55,7 @@ for line in open(sys.argv[1]):
     seen[k] = v
 for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME'):
     if k not in seen: sys.exit(f'missing env key: {k}')
-print(f"SOURCE_PATHS={seen['SOURCE_PATHS']}"); print(f"CHECKPOINT_PATH={seen['CHECKPOINT_PATH']}")
-print(f"GCL_PROJECT_ID={seen['GCL_PROJECT_ID']}"); print(f"GCL_LOG_NAME={seen['GCL_LOG_NAME']}")
+print(json.dumps({k: seen[k] for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME')}))
 PYEOF
   ;;
   *"sha256sum /proc"*) echo "${STUB_DIGEST:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" ;;
@@ -116,7 +115,7 @@ expect_fail "missing env key" "missing/duplicate/ambiguous" STUB_ENV="$WORK/stat
 
 # Wrong project
 setup; python3 -c "import os,pathlib; p=pathlib.Path(os.environ['WORK']+'/state/env'); p.write_text(p.read_text().replace('titan-project-10122026','portfolio-manager-485109'))"
-expect_fail "wrong GCL project" "expected staging" STUB_ENV="$WORK/state/env"
+expect_fail "wrong GCL project" "staging env config failed validation" STUB_ENV="$WORK/state/env"
 
 # Symlinked source
 setup; ln -sf "$WORK/state/source.jsonl" "$WORK/state/link.jsonl"
@@ -159,6 +158,27 @@ expect_fail "checkpoint file_id mismatch" "did not reach end byte" STUB_CKPT_MIS
 # Scheduling describe failure after stop (lease must be retained)
 setup
 expect_fail "scheduling describe failure" "scheduling describe failed" STUB_SCHED_FAIL=1
+
+# Sudo right command, wrong RunAs user
+setup
+expect_fail "sudo wrong RunAs" "does not allow every required command" STUB_SUDO_WRONG_RUNAS=1
+
+# Sudo canary append for the wrong service user
+setup
+expect_fail "sudo wrong service user" "does not allow every required command" STUB_SUDO_WRONG_SVC=1
+
+# Env value with shell metacharacters: treated as data, rejected, never executed
+setup
+printf 'SOURCE_PATHS=/var/lib/snap-staging/incoming/app.jsonl$(touch %s/pwned)\nCHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json\nGCL_PROJECT_ID=titan-project-10122026\nGCL_LOG_NAME=snap-log-forwarder-staging\n' "$WORK/state" >"$WORK/state/env"
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'staging env config failed validation' && [ ! -e "$WORK/state/pwned" ] \
+  && ok "env metacharacters rejected, not executed" || bad "env metacharacters (rc=$rc)"
+
+# Uncertain VM start: start takes effect but exits nonzero; trap must attempt cleanup
+setup
+out="$(STUB_START_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'instances stop' "$WORK/calls.log" && printf '%s' "$out" | grep -q 'VM RUNNING after uncertain start' \
+  && ok "uncertain start cleanup attempted" || bad "uncertain start (rc=$rc, no stop attempted)"
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

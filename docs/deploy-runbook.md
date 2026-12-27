@@ -299,7 +299,8 @@ make drill-health-failure-staging
 
 It acquires the reservation (`--app snap`), starts the VM, resolves
 staging config from the unit's effective `EnvironmentFiles` (never a
-hardcoded env path or the VM project), runs `deploy.sh` directly with
+hardcoded env path or the VM project) as JSON data — parsed, never
+sourced — runs `deploy.sh` directly with
 `HEALTH_CHECK_CMD='false'`, then verifies forwarding resumed with a
 canary appended as the service UID to the configured source (exact
 Cloud Logging record + checkpoint reaching the canary's end byte),
@@ -334,10 +335,15 @@ Pass criteria (all required, parsed only from this run's transcript):
 Fail-closed cleanup: the lease is re-verified before every
 lifecycle/scheduling mutation, including the error trap. Cleanup
 runs at most once — the EXIT trap never retries a release after a
-failed cleanup. If stop, TERMINATED confirmation, scheduling clear,
-or release is uncertain, the reservation is **retained** — do not
-force-release; reconcile with the exact run ID/generation from the
-drill log first.
+failed cleanup. If the VM start result is uncertain (API accepted
+but the response was lost), cleanup inspects the VM state first:
+stop it if running/transitioning, skip the stop if already
+TERMINATED, retain the lease if the state is unknown. If stop,
+TERMINATED confirmation, scheduling clear, or release is uncertain,
+the reservation is **retained** — do not force-release; reconcile
+with the exact run ID/generation from the drill log first.
+Limit: SIGKILL/host loss bypasses shell traps; the 900s reservation
+window is the external cap in that case.
 Debug fallback: run those steps manually in the same order — never
 hold the drill reservation while invoking the wrapper, which
 acquires its own.

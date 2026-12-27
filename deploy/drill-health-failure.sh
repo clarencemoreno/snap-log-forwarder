@@ -41,6 +41,7 @@ RESERVATION_RUN_ID=""
 RESERVATION_GENERATION=""
 RESERVATION_HELD=0
 VM_STARTED=0
+VM_START_ATTEMPTED=0
 CLEANUP_DONE=0
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
@@ -54,15 +55,29 @@ verify_lease() { # verify_lease <context>
 
 # One fail-closed cleanup path, used by the trap and by step 6.
 # Runs at most once: the EXIT trap must not retry a release after a
-# failed cleanup attempt.
+# failed cleanup attempt. If the start was attempted but its result
+# is uncertain, inspect the VM first: stop it if running/transitioning,
+# skip the stop if already TERMINATED, retain the lease if unknown.
 cleanup_vm_and_release() { # cleanup_vm_and_release <context>
   local ctx="$1"
   [ "$CLEANUP_DONE" = 1 ] && return 0
   CLEANUP_DONE=1
   verify_lease "before $ctx stop"
-  gcloud compute instances stop "$TARGET_INSTANCE" \
-    --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
-    || { log "drill: VM stop failed ($ctx); reservation retained"; return 1; }
+  local state=""
+  if [ "$VM_STARTED" != 1 ]; then
+    state="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
+    case "$state" in
+      TERMINATED) log "drill: VM already TERMINATED after uncertain start ($ctx); skipping stop" ;;
+      RUNNING|PROVISIONING|STAGING|REPAIRING) log "drill: VM $state after uncertain start ($ctx); stopping" ;;
+      *) log "drill: VM state unknown after uncertain start (state='${state:-unavailable}'); reservation retained"; return 1 ;;
+    esac
+  fi
+  if [ "$VM_STARTED" = 1 ] || [ "$state" != "TERMINATED" ]; then
+    gcloud compute instances stop "$TARGET_INSTANCE" \
+      --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 \
+      || { log "drill: VM stop failed ($ctx); reservation retained"; return 1; }
+  fi
   local waited=0 status
   while [ "$waited" -lt 120 ]; do
     status="$(gcloud compute instances describe "$TARGET_INSTANCE" \
@@ -96,7 +111,7 @@ cleanup_vm_and_release() { # cleanup_vm_and_release <context>
 
 cleanup_on_error() {
   local rc=$?
-  if [ "$rc" -ne 0 ] && [ "$RESERVATION_HELD" = 1 ] && [ "$VM_STARTED" = 1 ]; then
+  if [ "$rc" -ne 0 ] && [ "$RESERVATION_HELD" = 1 ] && { [ "$VM_STARTED" = 1 ] || [ "$VM_START_ATTEMPTED" = 1 ]; }; then
     log "drill: error (rc=$rc); fail-closed cleanup"
     cleanup_vm_and_release "error-trap" || true
   fi
@@ -172,6 +187,7 @@ log "[OK] reservation run_id=$RESERVATION_RUN_ID generation=$RESERVATION_GENERAT
 # --- Step 3: start VM, resolve staging config ------------------------------
 log "[3/7] Starting staging VM"
 verify_lease "before VM start"
+VM_START_ATTEMPTED=1
 gcloud compute instances start "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" >>"$LOG_FILE" 2>&1 || die "VM start failed"
 VM_STARTED=1
@@ -182,13 +198,14 @@ q() { python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$1"; }
 
 # Resolve config from the unit, never from a hardcoded env path.
 # Parse named properties (no --value): require exactly one approved
-# staging EnvironmentFile and a nonempty unit user.
+# staging EnvironmentFile and a nonempty unit user. Emit JSON data;
+# read fields without sourcing generated shell.
 remote_assert "systemctl show -p EnvironmentFiles -p User $SERVICE_NAME" \
   >"$EVIDENCE_DIR/unit-raw" \
   || die "cannot query unit EnvironmentFiles/User"
-python3 - "$EXPECTED_ENV_FILE" "$EVIDENCE_DIR/unit-raw" <<'PY' >"$EVIDENCE_DIR/unit" \
+python3 - "$EXPECTED_ENV_FILE" "$EVIDENCE_DIR/unit-raw" <<'PY' >"$EVIDENCE_DIR/unit.json" \
   || die "cannot parse unit EnvironmentFiles/User"
-import sys
+import json, re, sys
 props = {}
 for line in open(sys.argv[2]):
     if "=" not in line:
@@ -199,54 +216,62 @@ env_files = props.get("EnvironmentFiles", [])
 if len(env_files) != 1 or env_files[0] != sys.argv[1]:
     sys.exit(f"unit EnvironmentFiles {env_files!r}, expected exactly [{sys.argv[1]}]")
 users = props.get("User", [])
-if len(users) != 1 or not users[0]:
-    sys.exit(f"unit User {users!r}, expected exactly one nonempty value")
-print(f"ENV_FILE={env_files[0]}")
-print(f"SVC_USER={users[0]}")
+if len(users) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]*", users[0] or ""):
+    sys.exit(f"unit User {users!r}, expected exactly one valid username")
+if not re.fullmatch(r"/[A-Za-z0-9_./-]+", env_files[0]):
+    sys.exit(f"unit EnvironmentFile is not a plain absolute path: {env_files[0]!r}")
+print(json.dumps({"env_file": env_files[0], "user": users[0]}))
 PY
-# shellcheck disable=SC1091
-. "$EVIDENCE_DIR/unit"
+ENV_FILE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["env_file"])' "$EVIDENCE_DIR/unit.json")"
+SVC_USER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["user"])' "$EVIDENCE_DIR/unit.json")"
 log "[OK] unit EnvironmentFile=$ENV_FILE User=$SVC_USER"
 
-# Command-specific sudo authorization: parse the actual allowed
-# commands (not substring grep), in memory — never retain sudo -l
-# output in evidence. Fail before the deploy if any is missing.
+# Command-specific sudo authorization: parse each entry into
+# (RunAs, tags, command) and match the exact commands/arguments and
+# RunAs identities the drill uses. Fail before the deploy on any
+# mismatch. Raw sudo -l output is removed after parsing.
 remote_assert "sudo -n -l" >"$EVIDENCE_DIR/sudo-raw" \
   || die "cannot query sudo -n -l for $SNAP_SSH_USER"
 python3 - "$SVC_USER" "$ENV_FILE" "$EVIDENCE_DIR/sudo-raw" <<'PY' \
   || die "sudo -n -l does not allow every required command"
-import sys
+import re, sys
 svc_user, env_file = sys.argv[1], sys.argv[2]
-entries = []
+entries = []  # (runas, command)
 for line in open(sys.argv[3]):
     line = line.strip()
     if not line or line.startswith("User ") or line.startswith("Matching Defaults"):
         continue
     for part in line.split(", "):
         part = part.strip()
-        # Strip (RUNAS) and TAG: prefixes.
-        while part.startswith("("):
-            part = part[part.index(")") + 1:].strip()
+        runas = "ALL"
+        m = re.match(r"\(([^)]*)\)\s*", part)
+        if m:
+            runas = m.group(1).split(":", 1)[0]
+            part = part[m.end():]
         while ":" in part and part.split(":", 1)[0].isupper():
             part = part.split(":", 1)[1].strip()
-        entries.append(part)
-def has(token):
-    return any(e.split(None, 1)[0] == token for e in entries)
-for token in ("sha256sum", "systemctl", "awk", "python3", "cat"):
+        entries.append((runas, part))
+def privileged(run_as):
+    return run_as in ("ALL", "root")
+def has(token, runas_ok=privileged):
+    return any(runas_ok(r) and c.split(None, 1)[0] == token for r, c in entries)
+for token in ("sha256sum", "systemctl", "python3"):
     if not has(token):
-        sys.exit(f"sudo -n -l missing required command: {token}")
-if not any(e.startswith(f"sudo -n -u {svc_user} python3") for e in entries):
-    sys.exit(f"sudo -n -l missing service-user canary append for {svc_user}")
-if not any(e.startswith(f"sudo -n python3") or e.startswith("sudo -n cat") for e in entries):
+        sys.exit(f"sudo -n -l missing privileged {token}")
+if not any(privileged(r) and c.startswith(f"sudo -n -u {svc_user} python3") for r, c in entries):
+    sys.exit(f"sudo -n -l missing privileged service-user canary append for {svc_user}")
+if not any(privileged(r) and c.startswith("sudo -n python3") for r, c in entries):
     sys.exit("sudo -n -l missing privileged env-file read")
 PY
 rm -f "$EVIDENCE_DIR/sudo-raw"
-log "[OK] command-specific sudo -n verified"
+log "[OK] command-specific sudo -n verified (RunAs-aware)"
 
 # Read the env file once with privilege, remotely; parse as data
-# (never source/eval, never retain raw contents in evidence).
+# (never source/eval, never retain raw contents in evidence) and
+# emit JSON. Validate locally: plain absolute paths, no control
+# characters, staging project/log pinned.
 remote_assert "sudo -n python3 - $(q "$ENV_FILE") <<'PYEOF'
-import sys
+import json, sys
 seen = {}
 for line in open(sys.argv[1]):
     line = line.strip()
@@ -259,18 +284,29 @@ for line in open(sys.argv[1]):
 for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME'):
     if k not in seen:
         sys.exit(f'missing env key: {k}')
-print(f\"SOURCE_PATHS={seen['SOURCE_PATHS']}\")
-print(f\"CHECKPOINT_PATH={seen['CHECKPOINT_PATH']}\")
-print(f\"GCL_PROJECT_ID={seen['GCL_PROJECT_ID']}\")
-print(f\"GCL_LOG_NAME={seen['GCL_LOG_NAME']}\")
-PYEOF" >"$EVIDENCE_DIR/config" \
+print(json.dumps({k: seen[k] for k in ('SOURCE_PATHS', 'CHECKPOINT_PATH', 'GCL_PROJECT_ID', 'GCL_LOG_NAME')}))
+PYEOF" >"$EVIDENCE_DIR/config.json" \
   || die "staging env file is missing/duplicate/ambiguous or unreadable"
-# shellcheck disable=SC1091
-. "$EVIDENCE_DIR/config"
-[ "$GCL_PROJECT_ID" = "$EXPECTED_GCL_PROJECT" ] || die "GCL_PROJECT_ID=$GCL_PROJECT_ID, expected staging $EXPECTED_GCL_PROJECT"
-[ "$GCL_LOG_NAME" = "$EXPECTED_GCL_LOG" ] || die "GCL_LOG_NAME=$GCL_LOG_NAME, expected staging $EXPECTED_GCL_LOG"
-SOURCE_PATH="$(printf '%s' "$SOURCE_PATHS" | awk -F, '{print $1}')"
-[ -n "$SOURCE_PATH" ] || die "SOURCE_PATHS is empty"
+python3 - "$EVIDENCE_DIR/config.json" "$EXPECTED_GCL_PROJECT" "$EXPECTED_GCL_LOG" <<'PY' \
+  || die "staging env config failed validation"
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+def plain_path(v):
+    return bool(re.fullmatch(r"/[A-Za-z0-9_./-]+", v or ""))
+if not plain_path(d.get("CHECKPOINT_PATH")):
+    sys.exit(f"CHECKPOINT_PATH is not a plain absolute path: {d.get('CHECKPOINT_PATH')!r}")
+sources = d.get("SOURCE_PATHS", "").split(",")
+if not sources or not all(plain_path(s) for s in sources):
+    sys.exit(f"SOURCE_PATHS is not a comma list of plain absolute paths: {d.get('SOURCE_PATHS')!r}")
+if d.get("GCL_PROJECT_ID") != sys.argv[2] or d.get("GCL_LOG_NAME") != sys.argv[3]:
+    sys.exit(f"staging sink mismatch: {d.get('GCL_PROJECT_ID')}/{d.get('GCL_LOG_NAME')}")
+PY
+# Read validated fields as data (no sourcing).
+_cfg() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$EVIDENCE_DIR/config.json" "$1"; }
+SOURCE_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["SOURCE_PATHS"].split(",")[0])' "$EVIDENCE_DIR/config.json")"
+CHECKPOINT_PATH="$(_cfg CHECKPOINT_PATH)"
+GCL_PROJECT_ID="$(_cfg GCL_PROJECT_ID)"
+GCL_LOG_NAME="$(_cfg GCL_LOG_NAME)"
 log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH project=$GCL_PROJECT_ID log=$GCL_LOG_NAME"
 
 # Process proof: ActiveState + numeric MainPID + digest of /proc/<pid>/exe.
