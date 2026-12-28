@@ -351,11 +351,29 @@ remote_assert() {
 
 # --- Step 1: preconditions -------------------------------------------------
 log "[1/7] Preconditions"
+# Defaults so `make drill-health-failure-staging` is one command after
+# `git pull`: explicit exports still win. When unset, try the Cloud
+# Shell key first, then the generic ed25519 key; fail with both paths
+# listed if neither is readable.
+if [ -n "${SNAP_SSH_KEY_FILE:-}" ]; then
+  [ -r "$SNAP_SSH_KEY_FILE" ] \
+    || die "SNAP_SSH_KEY_FILE=$SNAP_SSH_KEY_FILE is not readable"
+else
+  for _key in "$HOME/.ssh/google_compute_engine" "$HOME/.ssh/id_ed25519"; do
+    if [ -r "$_key" ]; then SNAP_SSH_KEY_FILE="$_key"; break; fi
+  done
+  [ -n "${SNAP_SSH_KEY_FILE:-}" ] \
+    || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (set SNAP_SSH_KEY_FILE)"
+fi
+if [ -z "${SNAP_SSH_USER:-}" ]; then
+  _account="$(gcloud config get-value account --format='value' 2>/dev/null || true)"
+  [ -n "$_account" ] || die "SNAP_SSH_USER unset and no active gcloud account to derive it from"
+  SNAP_SSH_USER="$(printf '%s' "$_account" | tr '@.' '__')"
+  log "drill: SNAP_SSH_USER derived from account ($SNAP_SSH_USER)"
+fi
+export SNAP_SSH_KEY_FILE SNAP_SSH_USER
 [ "$GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE" = "portfolio-manager-485109/us-central1-a/titan-compiler-vm" ] \
   || die "drill only supports the canonical shared compiler VM"
-[ -n "${SNAP_SSH_KEY_FILE:-}" ] && [ -r "$SNAP_SSH_KEY_FILE" ] \
-  || die "SNAP_SSH_KEY_FILE must point at a readable pre-authorized key"
-[ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required by the inner deploy"
 git diff --quiet && git diff --cached --quiet \
   || die "working tree is not clean"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
