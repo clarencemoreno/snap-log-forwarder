@@ -290,12 +290,16 @@ forwarded; do not relax the check.
 
 ### 2.8 Health-failure drill
 
-One command (staging only):
+One command (staging only), after `git checkout main && git pull`:
 
 ```bash
-export SNAP_SSH_KEY_FILE=$HOME/.ssh/google_compute_engine SNAP_SSH_USER=clydemoreno_gmail_com
 make drill-health-failure-staging
 ```
+
+No `SNAP_SSH_*` exports needed: the key defaults to
+`$HOME/.ssh/google_compute_engine` (falling back to
+`$HOME/.ssh/id_ed25519`) and the SSH user is derived from the active
+gcloud account (explicit exports still win).
 
 It acquires the reservation (`--app snap`), sets and verifies an
 independent GCE STOP cap (`--max-run-duration=900s` with
