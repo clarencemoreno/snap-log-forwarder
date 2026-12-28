@@ -111,7 +111,10 @@ deploy-cloud-shell-staging-main:
 # 2.8 forced health-failure drill (staging only, one-off acceptance).
 # Orchestrates acquire -> direct deploy.sh with HEALTH_CHECK_CMD='false'
 # -> stop/release -> restore via deploy-cloud-shell-staging-main.
-# Requires both SNAP_SSH exports; confirm DEPLOY promptly in step 6.
+# Requires no SNAP_SSH exports: key defaults to
+# $HOME/.ssh/google_compute_engine and user is derived from the active
+# gcloud account (explicit exports still win). Confirm DEPLOY promptly
+# in step 6.
 drill-health-failure-staging:
 	@deploy/drill-health-failure.sh
 
