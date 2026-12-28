@@ -68,7 +68,7 @@ case "$*" in
     [ "${STUB_START_NO_OP:-}" = 1 ] || echo op-start-1 ;;
   *"instances stop"*) echo "instances stop" >>"$WORK/calls.log"; echo TERMINATED >"$WORK/vm-status"; rm -f "$WORK/delayed-start" "$WORK/delayed-seen"; echo stopped ;;
   *"set-scheduling"*) echo "set-scheduling $*" >>"$WORK/calls.log"; case "$*" in *"--clear-max-run-duration"*) rm -f "$WORK/sched-cap" ;; *"--max-run-duration"*) if [ "${STUB_SCHED_CAP_FAIL:-}" = 1 ]; then echo "cap rejected" >&2; exit 1; fi; echo 900 >"$WORK/sched-cap"; if [ "${STUB_SCHED_CAP_LOST:-}" = 1 ]; then echo "response lost" >&2; exit 1; fi ;; esac; echo cleared ;;
-  *"start-iap-tunnel"*) if [ "${STUB_TUNNEL_EARLY_EXIT:-}" = 1 ]; then echo "stub tunnel: IAP auth failed" >&2; exit 3; fi; if [ "${STUB_TUNNEL_NO_BIND:-}" = 1 ]; then /bin/sleep 30; exit 0; fi; exec python3 -c "import socket,sys,time; time.sleep(float(sys.argv[2])); p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(64); time.sleep(30)" "${@: -1}" "${STUB_TUNNEL_DELAY_SECS:-0}" ;;
+  *"start-iap-tunnel"*) if [ "${STUB_TUNNEL_ALWAYS_4003:-}" = 1 ]; then echo "[4003 failed to connect to backend] Failed to connect to port 22" >&2; exit 1; fi; if [ -n "${STUB_TUNNEL_4003_N:-}" ]; then n=$(( $(cat "$WORK/tunnel-launches" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$WORK/tunnel-launches"; if [ "$n" -le "$STUB_TUNNEL_4003_N" ]; then echo "[4003 failed to connect to backend] Failed to connect to port 22" >&2; exit 1; fi; fi; if [ "${STUB_TUNNEL_DENIED:-}" = 1 ]; then echo "403 Forbidden: IAP access denied" >&2; exit 1; fi; if [ "${STUB_TUNNEL_EARLY_EXIT:-}" = 1 ]; then echo "stub tunnel: IAP auth failed" >&2; exit 3; fi; if [ "${STUB_TUNNEL_NO_BIND:-}" = 1 ]; then /bin/sleep 30; exit 0; fi; exec python3 -c "import socket,sys,time; time.sleep(float(sys.argv[2])); p=int(sys.argv[1].split(':')[-1]); s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', p)); s.listen(64); time.sleep(30)" "${@: -1}" "${STUB_TUNNEL_DELAY_SECS:-0}" ;;
   *"logging read"*) if [ "${STUB_LOG_SEEN:-1}" = 1 ]; then cid="$(printf '%s' "$3" | sed -n 's/.*canary_id="\([^"]*\)".*/\1/p')"; python3 -c "import json,sys; print(json.dumps({'jsonPayload': {'canary_id': sys.argv[1]}, 'labels': {'source': 'app.jsonl'}}))" "$cid"; else exit 1; fi ;;
   *) echo "stub gcloud: $*" >&2; exit 1 ;;
 esac
@@ -172,6 +172,7 @@ EOF
   export EVIDENCE_BASE="$WORK/evidence"
   export IAP_READY_DEADLINE_SECS=6 IAP_READY_POLL_SECS=1
   export STUB_TUNNEL_DELAY_SECS=0 STUB_TUNNEL_EARLY_EXIT=0 STUB_TUNNEL_NO_BIND=0
+  export STUB_TUNNEL_4003_N='' STUB_TUNNEL_ALWAYS_4003=0 STUB_TUNNEL_DENIED=0
   export STUB_SSH_AUTH_DENY=0 STUB_SSH_REFUSED=0 STUB_SSH_DELAYED_AUTH_N=
   touch "$SNAP_SSH_KEY_FILE"
   cd "$WORK/repo" || exit 1
@@ -358,6 +359,24 @@ setup; STUB_TUNNEL_NO_BIND=1
 out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'port-not-open' "$WORK"/evidence/2.8-drill.*/drill.log \
   && ok "port-not-open deadline" || { bad "port-not-open (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: 4003 backend failures relaunch and recover, command once
+setup; STUB_TUNNEL_4003_N=2
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && [ "$(wc -l <"$WORK/ssh-cmds.log" | tr -d ' ')" -eq 1 ] \
+  && ok "4003 then recovery, command once" || { bad "4003 recovery (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: repeated 4003 relaunches through the deadline
+setup; STUB_TUNNEL_ALWAYS_4003=1
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ "$(grep -cE 'IAP tunnel launch [0-9]+ \(port' "$WORK"/evidence/2.8-drill.*/drill.log)" -ge 2 ] \
+  && ok "repeated 4003 relaunches through deadline" || { bad "repeated 4003 (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# IAP/SSH readiness: explicit 403 denial fails fast, single launch
+setup; STUB_TUNNEL_DENIED=1
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'authorization denied' "$WORK"/evidence/2.8-drill.*/unit-raw && [ "$(grep -cE 'IAP tunnel launch [0-9]+ \(port' "$WORK"/evidence/2.8-drill.*/drill.log)" -eq 1 ] \
+  && ok "403 denial fails fast" || { bad "403 denial (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
