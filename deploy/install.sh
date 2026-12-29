@@ -159,13 +159,33 @@ wait_active() {
   return 1
 }
 
+# Query is-enabled capturing BOTH rc and output: real systemctl exits 1
+# for 'disabled' (and non-zero for masked/failed), so a bare
+# $(...) || fail would reject a legitimate disabled state. Sets
+# IS_ENABLED_OUT / IS_ENABLED_RC; returns 0 only for rc 0+enabled or
+# rc 1+disabled, 1 otherwise (caller decides fail vs abort).
+query_is_enabled() {
+  IS_ENABLED_OUT="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)"
+  IS_ENABLED_RC=$?
+  case "$IS_ENABLED_RC:$IS_ENABLED_OUT" in
+    0:enabled|1:disabled) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# Verify exact enabled state (rc 0 + 'enabled'); any other rc/output fails.
+verify_enabled() {
+  query_is_enabled || return 1
+  [ "$IS_ENABLED_RC" = 0 ] && [ "$IS_ENABLED_OUT" = enabled ]
+}
+
 # Restore the pre-swap enable state. Only a unit this run enabled
 # (ENABLE_CHANGED=1) is disabled; a unit that was already enabled is
 # left enabled. Returns non-zero if the restore cannot be verified.
 restore_enable_state() {
   [ "$ENABLE_CHANGED" = 1 ] || return 0
   ${REMOTE_SUDO} systemctl disable "$SERVICE_NAME" || return 1
-  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = disabled ] || return 1
+  query_is_enabled || return 1
+  [ "$IS_ENABLED_RC" = 1 ] && [ "$IS_ENABLED_OUT" = disabled ]
   return 0
 }
 
@@ -306,12 +326,13 @@ case "$INITIAL_STATE" in
 esac
 # Capture the pre-swap enable state BEFORE stopping/swapping: rollback
 # must restore exactly this state, not assume the unit was enabled.
-INITIAL_ENABLED="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" \
-  || fail "could not query is-enabled for $SERVICE_NAME via systemctl; service untouched"
-case "$INITIAL_ENABLED" in
+if ! query_is_enabled; then
+  fail "is-enabled query for $SERVICE_NAME failed (rc=${IS_ENABLED_RC:-?} output='${IS_ENABLED_OUT:-<empty>}'); expected rc 0+enabled or rc 1+disabled; service untouched"
+fi
+case "$IS_ENABLED_OUT" in
   enabled) WAS_ENABLED=1 ;;
   disabled) WAS_ENABLED=0 ;;
-  *) fail "is-enabled for $SERVICE_NAME is '${INITIAL_ENABLED:-unknown}', expected enabled or disabled; service untouched" ;;
+  *) fail "is-enabled for $SERVICE_NAME is '${IS_ENABLED_OUT:-unknown}' (rc=${IS_ENABLED_RC}), expected enabled or disabled; service untouched" ;;
 esac
 if [ "$INITIAL_STATE" != "inactive" ]; then
   stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
@@ -358,10 +379,14 @@ done
 # verification query fails. Verify the exact enabled state.
 if [ "$WAS_ENABLED" = 0 ]; then
   ${REMOTE_SUDO} systemctl enable "$SERVICE_NAME" || abort "systemctl enable failed for sha=$SHA"
+  # Record the change BEFORE verifying: a disabled/query-fail verify
+  # must roll back to disabled, not leave the unit enabled.
   ENABLE_CHANGED=1
-  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled after enable for sha=$SHA"
+  verify_enabled || abort "systemctl is-enabled did not report enabled after enable for sha=$SHA (rc=${IS_ENABLED_RC:-?} output='${IS_ENABLED_OUT:-<empty>}')"
 else
-  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled for sha=$SHA"
+  # Already enabled: verify only. Never set ENABLE_CHANGED, so a
+  # verify failure rolls back without disabling the prior state.
+  verify_enabled || abort "systemctl is-enabled did not report enabled for sha=$SHA (rc=${IS_ENABLED_RC:-?} output='${IS_ENABLED_OUT:-<empty>}')"
 fi
 
 result none

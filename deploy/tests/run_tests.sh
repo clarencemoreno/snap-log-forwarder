@@ -104,9 +104,19 @@ case "$1" in
   is-active) [ "$(cat "$STATE" 2>/dev/null)" = running ] && exit 0 || exit 3 ;;
   is-enabled)
     [ -n "${STUB_IS_ENABLED_FAIL:-}" ] && exit 1
-    if [ -f "$FAKE_ROOT/svc_enabled" ]; then cat "$FAKE_ROOT/svc_enabled"; else echo "${STUB_ENABLED:-enabled}"; fi; exit 0 ;;
-  enable) [ -n "${STUB_ENABLE_FAIL:-}" ] && exit 1; echo enabled > "$FAKE_ROOT/svc_enabled"; exit 0 ;;
-  disable) [ -n "${STUB_DISABLE_FAIL:-}" ] && exit 1; echo disabled > "$FAKE_ROOT/svc_enabled"; exit 0 ;;
+    # Post-enable modes: after a successful enable, report disabled /
+    # query-fail / mismatch instead of enabled (real rc semantics).
+    echo $(( $(cat "$FAKE_ROOT/is_enabled_count" 2>/dev/null || echo 0) + 1 )) > "$FAKE_ROOT/is_enabled_count"
+    if [ "$(cat "$FAKE_ROOT/is_enabled_count")" -eq 2 ]; then
+      case "${STUB_POST_ENABLE_MODE:-}" in
+        disabled) echo disabled; exit 1 ;;
+        fail) exit 1 ;;
+        mismatch) echo masked; exit 1 ;;
+      esac
+    fi
+    if [ -f "$FAKE_ROOT/svc_enabled" ]; then v="$(cat "$FAKE_ROOT/svc_enabled")"; echo "$v"; [ "$v" = enabled ] && exit 0 || exit 1; else echo "${STUB_ENABLED:-enabled}"; exit 0; fi ;;
+  enable) [ -n "${STUB_ENABLE_FAIL:-}" ] && exit 1; echo enabled > "$FAKE_ROOT/svc_enabled"; echo $(( $(cat "$FAKE_ROOT/enable_count" 2>/dev/null || echo 0) + 1 )) > "$FAKE_ROOT/enable_count"; exit 0 ;;
+  disable) [ -n "${STUB_DISABLE_FAIL:-}" ] && exit 1; echo disabled > "$FAKE_ROOT/svc_enabled"; echo $(( $(cat "$FAKE_ROOT/disable_count" 2>/dev/null || echo 0) + 1 )) > "$FAKE_ROOT/disable_count"; exit 0 ;;
   stop)
     if [ -f "$FAKE_ROOT/refuse_stop" ]; then
       n=$(cat "$FAKE_ROOT/stop_count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_ROOT/stop_count"
@@ -448,6 +458,39 @@ OUT="$(STUB_ENABLE_FAIL=1 run_install)"; RC=$?
 check "enable-fail exit" 1 $RC
 check "enable-fail rolled back" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
 check "enable-fail stays disabled" disabled "$(cat "$FAKE_ROOT/svc_enabled")"
+
+# Post-enable verify: disabled initially, enable succeeds but verify
+# reports disabled (rc 1) -> rollback must disable again, restore OLD.
+for mode in disabled fail mismatch; do
+  setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+  echo running > "$FAKE_ROOT/svc_state"; echo disabled > "$FAKE_ROOT/svc_enabled"; stage_newbin
+  OUT="$(STUB_POST_ENABLE_MODE=$mode run_install)"; RC=$?
+  check "post-enable $mode exit" 1 $RC
+  check "post-enable $mode rolled back" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+  check "post-enable $mode stays disabled" disabled "$(cat "$FAKE_ROOT/svc_enabled")"
+  check "post-enable $mode disable called once" 1 "$(cat "$FAKE_ROOT/disable_count" 2>/dev/null || echo 0)"
+  check "post-enable $mode enable called once" 1 "$(cat "$FAKE_ROOT/enable_count" 2>/dev/null || echo 0)"
+done
+# Post-enable verify: initially enabled, verify reports disabled/query-fail
+# -> rollback must NOT disable (prior state preserved, disable_count 0).
+for mode in disabled fail mismatch; do
+  setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+  echo running > "$FAKE_ROOT/svc_state"; echo enabled > "$FAKE_ROOT/svc_enabled"; stage_newbin
+  OUT="$(STUB_POST_ENABLE_MODE=$mode run_install)"; RC=$?
+  check "enabled post-verify $mode exit" 1 $RC
+  check "enabled post-verify $mode rolled back" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+  check "enabled post-verify $mode stays enabled" enabled "$(cat "$FAKE_ROOT/svc_enabled")"
+  check "enabled post-verify $mode disable never called" 0 "$(cat "$FAKE_ROOT/disable_count" 2>/dev/null || echo 0)"
+  check "enabled post-verify $mode enable never called" 0 "$(cat "$FAKE_ROOT/enable_count" 2>/dev/null || echo 0)"
+done
+# Initial capture: disabled with real rc 1 (stub now exits 1 for disabled
+# only post-enable; initial disabled file still returns rc 0 in stub, so
+# also assert healthy disabled path enables exactly once).
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo disabled > "$FAKE_ROOT/svc_enabled"; stage_newbin
+OUT="$(run_install)"; RC=$?
+check "disabled healthy enable count" 1 "$(cat "$FAKE_ROOT/enable_count" 2>/dev/null || echo 0)"
+check "disabled healthy disable count" 0 "$(cat "$FAKE_ROOT/disable_count" 2>/dev/null || echo 0)"
 
 setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
 echo running > "$FAKE_ROOT/svc_state"; stage_newbin

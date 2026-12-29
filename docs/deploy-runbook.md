@@ -292,9 +292,18 @@ forwarded; do not relax the check.
 
 ### 2.8 Health-failure drill
 
-One command (staging only), after `git checkout main && git pull`:
+One command (staging only), after `git checkout main && git pull`.
+First pin the verified 2.6 artifact: the drill requires
+`KNOWN_GOOD_SHA256` (64 lowercase hex) equal to both the running
+process digest and the live binary digest. Source it from the 2.6
+evidence bundle's `manifest.env` (`ARTIFACT_SHA256`, copied from the
+build manifest by `upload_evidence`) — never hand-type it:
 
 ```bash
+# 2.6 evidence bundle (local EVIDENCE_DIR or gs://.../<sha>/<timestamp>/):
+MANIFEST_ENV=<path-to-2.6-evidence>/manifest.env   # or: gsutil cp gs://.../manifest.env .
+export KNOWN_GOOD_SHA256="$(sed -n 's/^ARTIFACT_SHA256=//p' "$MANIFEST_ENV")"
+[[ "$KNOWN_GOOD_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "bad/missing ARTIFACT_SHA256 in $MANIFEST_ENV" >&2; exit 1; }
 make drill-health-failure-staging
 ```
 
@@ -369,8 +378,8 @@ Debug fallback: run those steps manually in the same order — never
 hold the drill reservation while invoking the wrapper, which
 acquires its own.
 After: the VM must be `TERMINATED` and the reservation released.
-Save the full output to `evidence/phase2-rerun/2.6-live-deploy.txt`
-and commit it before checking off task 2.6.
+Save the full output to `evidence/phase2-rerun/2.8-drill.txt`
+and commit it before checking off task 2.8.
 
 To deploy the exact local `origin/main` SHA to production:
 
