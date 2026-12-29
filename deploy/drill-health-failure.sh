@@ -373,20 +373,9 @@ else
   [ -n "${SNAP_SSH_KEY_FILE:-}" ] \
     || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (missing env: SNAP_SSH_KEY_FILE)" "export SNAP_SSH_KEY_FILE=/path/to/readable/key, then re-run make drill"
 fi
-if [ -z "${SNAP_SSH_USER:-}" ]; then
-  # Prefer the ACTIVE credentialed account; fall back to the configured
-  # account when `gcloud auth list` shows none (e.g. Cloud Shell with a
-  # working token but no credentialed entry). Plain `config get-value`
-  # (no --format) is the form that returns the configured account there.
-  _account="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null || true)"
-  if [ -z "$_account" ] || [ "$_account" = "(unset)" ]; then
-    _account="$(gcloud config get-value account 2>/dev/null || true)"
-  fi
-  [ -n "$_account" ] && [ "$_account" != "(unset)" ] \
-    || die "SNAP_SSH_USER unset and no active gcloud account to derive it from (missing env: SNAP_SSH_USER / active gcloud account)" "run \`gcloud auth login\` or export SNAP_SSH_USER=<os-login-user>, then re-run make drill"
-  SNAP_SSH_USER="$(printf '%s' "$_account" | tr '@.' '__')"
-  log "drill: SNAP_SSH_USER derived from account ($SNAP_SSH_USER)"
-fi
+# Fixed default so bare `make drill` works with no env vars set;
+# export SNAP_SSH_USER to override.
+SNAP_SSH_USER="${SNAP_SSH_USER:-clydemoreno_gmail_com}"
 export SNAP_SSH_KEY_FILE SNAP_SSH_USER
 [ "$GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE" = "portfolio-manager-485109/us-central1-a/titan-compiler-vm" ] \
   || die "drill only supports the canonical shared compiler VM (GCP_PROJECT=$GCP_PROJECT GCP_ZONE=$GCP_ZONE TARGET_INSTANCE=$TARGET_INSTANCE)" "unset GCP_PROJECT/GCP_ZONE overrides (defaults portfolio-manager-485109/us-central1-a/titan-compiler-vm), then re-run make drill"

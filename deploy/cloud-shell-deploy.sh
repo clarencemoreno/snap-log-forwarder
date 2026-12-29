@@ -311,13 +311,6 @@ git -C "$REPO_DIR" merge-base --is-ancestor "$DEPLOY_SHA" origin/main \
 FULL_SHA="$(git -C "$REPO_DIR" rev-parse "${DEPLOY_SHA}^{commit}")"
 [ "$FULL_SHA" = "$DEPLOY_SHA" ] || die "resolved SHA changed during validation"
 
-ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null || true)"
-if [ -z "$ACTIVE_ACCOUNT" ] || [ "$ACTIVE_ACCOUNT" = "(unset)" ]; then
-  # No credentialed account (e.g. Cloud Shell with a working token):
-  # fall back to the configured account.
-  ACTIVE_ACCOUNT="$(gcloud config get-value account 2>/dev/null || true)"
-fi
-[ -n "$ACTIVE_ACCOUNT" ] && [ "$ACTIVE_ACCOUNT" != "(unset)" ] || die "gcloud has no active account"
 gcloud config get-value project >/dev/null 2>&1 \
   || die "gcloud project configuration is unavailable"
 
@@ -333,10 +326,8 @@ remote_run() {
   # ~/.ssh/id_ed25519) must already be authorized for this instance
   # (OS Login / authorized key) and the caller must have IAP tunnel
   # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
-  # SNAP_SSH_USER defaults to the OS Login POSIX username derived from
-  # the active account (email with '@' and '.' replaced by '_'), the
-  # same derivation phase2-rerun.sh uses. Export SNAP_SSH_USER to
-  # override. HostKeyAlias pins host-key verification to this instance
+  # SNAP_SSH_USER defaults to the fixed constant
+  # clydemoreno_gmail_com (export SNAP_SSH_USER to override). HostKeyAlias pins host-key verification to this instance
   # across the fresh local ports each tunnel allocates.
   local key_file port tunnel_pid rc tries
   key_file="$SNAP_SSH_KEY_FILE"
@@ -365,11 +356,9 @@ remote_run() {
     return 1
   fi
   local ssh_user
-  ssh_user="${SNAP_SSH_USER:-}"
-  if [ -z "$ssh_user" ]; then
-    ssh_user="$(printf '%s' "$ACTIVE_ACCOUNT" | tr '@.' '__')"
-    echo "cloud-shell-deploy: SNAP_SSH_USER unset; derived from account ($ssh_user)" >&2
-  fi
+  # Fixed default so bare `make deploy-staging` works with no env vars
+  # set; export SNAP_SSH_USER to override.
+  ssh_user="${SNAP_SSH_USER:-clydemoreno_gmail_com}"
   # Script on stdin via `bash -s --`; args cross only via printf %q.
   local remote_cmd arg
   remote_cmd="bash -s --"

@@ -102,8 +102,7 @@ iap_tunnel_start() {
     wait "$IAP_TUNNEL_PID" 2>/dev/null || true
     die "IAP tunnel to $TRADER_HOST did not become ready"
   fi
-  IAP_SSH_USER="${SNAP_SSH_USER:-}"
-  [ -n "$IAP_SSH_USER" ] || { kill "$IAP_TUNNEL_PID" 2>/dev/null || true; wait "$IAP_TUNNEL_PID" 2>/dev/null || true; die "SNAP_SSH_USER is required for gcp_iap transport (OS Login usernames are not the email prefix); refusing to guess"; }
+  IAP_SSH_USER="${SNAP_SSH_USER:-clydemoreno_gmail_com}"
   IAP_HOST_KEY_ALIAS="$GCP_PROJECT-$GCP_ZONE-$TRADER_HOST"
   IAP_KEY_FILE="$key_file"
 }
