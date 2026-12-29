@@ -294,8 +294,13 @@ git -C "$REPO_DIR" merge-base --is-ancestor "$DEPLOY_SHA" origin/main \
 FULL_SHA="$(git -C "$REPO_DIR" rev-parse "${DEPLOY_SHA}^{commit}")"
 [ "$FULL_SHA" = "$DEPLOY_SHA" ] || die "resolved SHA changed during validation"
 
-ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)')"
-[ -n "$ACTIVE_ACCOUNT" ] || die "gcloud has no active account"
+ACTIVE_ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null || true)"
+if [ -z "$ACTIVE_ACCOUNT" ] || [ "$ACTIVE_ACCOUNT" = "(unset)" ]; then
+  # No credentialed account (e.g. Cloud Shell with a working token):
+  # fall back to the configured account.
+  ACTIVE_ACCOUNT="$(gcloud config get-value account 2>/dev/null || true)"
+fi
+[ -n "$ACTIVE_ACCOUNT" ] && [ "$ACTIVE_ACCOUNT" != "(unset)" ] || die "gcloud has no active account"
 gcloud config get-value project >/dev/null 2>&1 \
   || die "gcloud project configuration is unavailable"
 
