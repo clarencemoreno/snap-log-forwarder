@@ -3,9 +3,10 @@
 This document gives a new assistant enough project context to continue the
 remaining engineering and deployment work without relying on chat history.
 
-**Repository snapshot:** `origin/main` at
-`50a8a68` (merge of PR #30, "docs: reconcile Phase 2 OpenSpec tasks",
-2026-12-24). **Stale snapshot — do not use as current state.**
+**Repository snapshot:** stale — last refreshed at `50a8a68` (PR #30,
+2026-12-24). **Do not use as current state.** Current work is on the
+`fix/pr62-codex-sol` branch (HEAD `1b41179` at last review); fetch
+`origin/main` and the current PR head before acting.
 Tasks 2.6/2.7 are checked in `tasks.md` (Dec 26 evidence) and PR #62
 is open/unmerged; always fetch and check the current `main` and
 current PR heads before acting; several reviews in this project were
@@ -22,11 +23,12 @@ on a number.
 OpenSpec change. Phase 1 (preflight diagnostics) is complete
 (PR #28, `cf3a9d7`). Tasks 2.6 and 2.7 are checked in
 `tasks.md` with Dec 26 evidence (live staging deploy SHA
-`d229529f…` / canary SHA `74655ed5…`); 2.8 (forced health-failure
-drill) has not run. PR #62 (drill precondition + stage diagnostics)
-is open and unmerged; its follow-up enables the unit only on a
-healthy install and requires `is-enabled` + baseline-digest match
-before the drill. Production has not been migrated.
+`d229529f…` / canary SHA `74655ed5…`); 2.8 (forced health-failure drill) has not run. PR #62 is open and
+unmerged; its follow-up enables the unit only on a healthy install,
+requires `is-enabled` + `KNOWN_GOOD_SHA256` baseline-digest match
+before the drill, and restores the exact prior enable state on
+rollback. Task 2.9 (cold-stop/start acceptance) is also unchecked
+and still pending after 2.8. Production has not been migrated.
 Production has not been migrated. See
 `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
 for the authoritative task list and
@@ -200,7 +202,7 @@ production deployment or prove the Cloud Shell wrapper end to end.
    Then fix 2.5b (already-`RUNNING` gap: live wrapper dies at
    `cloud-shell-deploy.sh:336-338` before arming the timer) and 2.5d
    (`finish()` must verify `TERMINATED`), with tests.
-2. **Run the Cloud Shell staging path end-to-end (2.6).** First stop
+2. **Run the Cloud Shell staging path end-to-end (2.6) — DONE** (Dec 26 evidence, SHA `d229529f…`; see tasks.md). First stop
    the VM and confirm `TERMINATED` with no termination schedule, then
    release the reservation. Live staging trial only, staging target
    and isolated configuration, all six wrapper steps. Require: the
