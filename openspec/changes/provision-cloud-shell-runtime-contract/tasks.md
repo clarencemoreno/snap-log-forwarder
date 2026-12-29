@@ -226,9 +226,11 @@ owned by someone else — never take over another run.
       non-zero exit, the expected marker, and that forwarding resumes after
       a subsequent successful deploy. Stop and release the reservation
       (retaining it on ambiguous cleanup).
-- [ ] 2.9 Cold-stop/start acceptance: stop and start the staging VM and
+- [x] 2.9 Cold-stop/start acceptance: stop and start the staging VM and
       confirm `/run/lock/snap-deploy` is recreated by tmpfiles and strict
-      preflight still passes.
+      preflight still passes. Passed manually (operator, 2026-12-29);
+      consolidated into `make cold-start` (reserve -> start -> lock ->
+      preflight -> stop/release, evidence to `evidence/phase2-rerun/2.9-lock.txt`).
 - [ ] 2.10 Check off the corresponding unchecked items in
       `openspec/changes/cloud-shell-deploy/tasks.md` with evidence links.
 
