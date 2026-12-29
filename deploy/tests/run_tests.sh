@@ -102,8 +102,11 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   is-active) [ "$(cat "$STATE" 2>/dev/null)" = running ] && exit 0 || exit 3 ;;
-  is-enabled) echo enabled; exit 0 ;;
-  enable) exit 0 ;;
+  is-enabled)
+    [ -n "${STUB_IS_ENABLED_FAIL:-}" ] && exit 1
+    if [ -f "$FAKE_ROOT/svc_enabled" ]; then cat "$FAKE_ROOT/svc_enabled"; else echo "${STUB_ENABLED:-enabled}"; fi; exit 0 ;;
+  enable) [ -n "${STUB_ENABLE_FAIL:-}" ] && exit 1; echo enabled > "$FAKE_ROOT/svc_enabled"; exit 0 ;;
+  disable) [ -n "${STUB_DISABLE_FAIL:-}" ] && exit 1; echo disabled > "$FAKE_ROOT/svc_enabled"; exit 0 ;;
   stop)
     if [ -f "$FAKE_ROOT/refuse_stop" ]; then
       n=$(cat "$FAKE_ROOT/stop_count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_ROOT/stop_count"
@@ -410,6 +413,55 @@ check "service stopped, not serving broken binary" stopped "$(cat "$FAKE_ROOT/sv
 check "bad binary quarantined to .failed" yes "$([ -f "$FAKE_ROOT/opt/snap/snap-log-forwarder.failed" ] && echo yes || echo no)"
 case "$OUT" in *"no previous binary"*) check "explains no rollback target" yes yes ;; *) check "explains no rollback target" yes no ;; esac
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"rollback=first_install_stopped"*) check "audit records first_install_stopped" yes yes ;; *) check "audit records first_install_stopped" yes no ;; esac
+echo "== T5b: enable-state capture/restore (direct install.sh) =="
+# Helper: stage a NEWBIN binary with a correct checksum, run install.test.sh.
+stage_newbin() {
+  mkdir -p "$FAKE_ROOT/opt/snap/staging"
+  printf 'NEWBIN' > "$FAKE_ROOT/opt/snap/staging/snap-log-forwarder.new"
+  (cd "$FAKE_ROOT/opt/snap/staging" && shasum -a 256 snap-log-forwarder.new | awk '{print $1"  snap-log-forwarder.new"}' > snap-log-forwarder.new.sha256)
+  sed -e "s|^LOCK_DIR=/run/lock/snap-deploy$|LOCK_DIR=$FAKE_ROOT/lock|" -e '/is not root-owned/d' "$DEPLOY_DIR/install.sh" > "$FAKE_ROOT/install.test.sh"
+}
+run_install() { INSTALL_DIR="$FAKE_ROOT/opt/snap" SERVICE_NAME=svc BINARY_NAME=snap-log-forwarder STAGING_DIR="$FAKE_ROOT/opt/snap/staging" bash "$FAKE_ROOT/install.test.sh" abc123 2>&1; }
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo disabled > "$FAKE_ROOT/svc_enabled"; touch "$FAKE_ROOT/health_fail"; stage_newbin
+OUT="$(run_install)"; RC=$?
+check "disabled+health-fail exit" 1 $RC
+check "disabled+health-fail rolled back" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "disabled+health-fail stays disabled (no enable on health fail)" disabled "$(cat "$FAKE_ROOT/svc_enabled")"
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo disabled > "$FAKE_ROOT/svc_enabled"; stage_newbin
+OUT="$(run_install)"; RC=$?
+check "disabled+healthy exit" 0 $RC
+check "disabled+healthy becomes enabled" enabled "$(cat "$FAKE_ROOT/svc_enabled")"
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo enabled > "$FAKE_ROOT/svc_enabled"; touch "$FAKE_ROOT/health_fail"; stage_newbin
+OUT="$(run_install)"; RC=$?
+check "enabled+health-fail exit" 1 $RC
+check "enabled+health-fail stays enabled" enabled "$(cat "$FAKE_ROOT/svc_enabled")"
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo disabled > "$FAKE_ROOT/svc_enabled"; stage_newbin
+OUT="$(STUB_ENABLE_FAIL=1 run_install)"; RC=$?
+check "enable-fail exit" 1 $RC
+check "enable-fail rolled back" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "enable-fail stays disabled" disabled "$(cat "$FAKE_ROOT/svc_enabled")"
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; stage_newbin
+OUT="$(STUB_IS_ENABLED_FAIL=1 run_install)"; RC=$?
+check "is-enabled query-fail exit" 1 $RC
+check "is-enabled query-fail live untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+check "is-enabled query-fail service still running" running "$(cat "$FAKE_ROOT/svc_state")"
+
+setup; mkdir -p "$FAKE_ROOT/opt/snap"; echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"; echo masked > "$FAKE_ROOT/svc_enabled"; stage_newbin
+OUT="$(run_install)"; RC=$?
+check "masked state exit" 1 $RC
+check "masked state live untouched" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+
 
 echo "== T6: unit KillSignal mismatch aborts before stopping the service =="
 setup

@@ -59,6 +59,8 @@ cleanup_prepared() { # remove the prepared temp file if it still exists; never f
 
 # ---- state this run has established (rollback must never trust stale files) ----
 WAS_RUNNING=0   # service was active before we started
+WAS_ENABLED=0   # unit was enabled before we started (captured before swap)
+ENABLE_CHANGED=0 # this run enabled a previously-disabled unit (rollback must disable)
 HAD_LIVE=0      # a live binary existed before this run's swap
 SWAPPED=0       # this run moved the live binary aside
 PREPARED=""     # prepared temp file inside INSTALL_DIR (step 1.5)
@@ -157,6 +159,16 @@ wait_active() {
   return 1
 }
 
+# Restore the pre-swap enable state. Only a unit this run enabled
+# (ENABLE_CHANGED=1) is disabled; a unit that was already enabled is
+# left enabled. Returns non-zero if the restore cannot be verified.
+restore_enable_state() {
+  [ "$ENABLE_CHANGED" = 1 ] || return 0
+  ${REMOTE_SUDO} systemctl disable "$SERVICE_NAME" || return 1
+  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = disabled ] || return 1
+  return 0
+}
+
 # ---- rollback: restore prior state, verify it, and report exactly once ----
 rollback() {
   if [ "$HAD_LIVE" = 0 ]; then
@@ -168,6 +180,11 @@ rollback() {
       return 1
     fi
     if ${REMOTE_SUDO} mv "$LIVE" "$LIVE.failed"; then
+      if ! restore_enable_state; then
+        rollback_result=failed
+        echo "install: ROLLBACK FAILED: could not restore prior disabled state; operator action required" >&2
+        return 1
+      fi
       rollback_result=first_install_stopped
       echo "install: no previous binary; failed first install stopped and quarantined to $LIVE.failed" >&2
       return 0
@@ -200,6 +217,11 @@ rollback() {
           return 1
         fi
       fi
+      if ! restore_enable_state; then
+        rollback_result=failed
+        echo "install: ROLLBACK FAILED: could not restore prior disabled state; operator action required" >&2
+        return 1
+      fi
       rollback_result=restored
       echo "install: rollback complete; previous binary restored$( [ "$WAS_RUNNING" = 1 ] && echo ' and service verified active')" >&2
       return 0
@@ -217,6 +239,11 @@ rollback() {
       echo "install: ROLLBACK FAILED: could not restart untouched service; operator action required" >&2
       return 1
     fi
+  fi
+  if ! restore_enable_state; then
+    rollback_result=failed
+    echo "install: ROLLBACK FAILED: could not restore prior disabled state; operator action required" >&2
+    return 1
   fi
   rollback_result=restored
   return 0
@@ -277,6 +304,15 @@ case "$INITIAL_STATE" in
   active) WAS_RUNNING=1 ;;
   *) WAS_RUNNING=0 ;;
 esac
+# Capture the pre-swap enable state BEFORE stopping/swapping: rollback
+# must restore exactly this state, not assume the unit was enabled.
+INITIAL_ENABLED="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" \
+  || fail "could not query is-enabled for $SERVICE_NAME via systemctl; service untouched"
+case "$INITIAL_ENABLED" in
+  enabled) WAS_ENABLED=1 ;;
+  disabled) WAS_ENABLED=0 ;;
+  *) fail "is-enabled for $SERVICE_NAME is '${INITIAL_ENABLED:-unknown}', expected enabled or disabled; service untouched" ;;
+esac
 if [ "$INITIAL_STATE" != "inactive" ]; then
   stop_and_wait || abort "service did not reach inactive within ${DRAIN_TIMEOUT_SECS}s; running service left untouched (no swap performed)"
 fi
@@ -317,9 +353,16 @@ done
 [ "$HEALTHY" = 1 ] || abort "health check failed for sha=$SHA"
 
 # Only a healthy, started install may be enabled: enabling a failed
-# deploy would auto-start it on next boot. Verify the enable took.
-${REMOTE_SUDO} systemctl enable "$SERVICE_NAME" || abort "systemctl enable failed for sha=$SHA"
-[ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled for sha=$SHA"
+# deploy would auto-start it on next boot. Record the change before
+# verifying so rollback disables a unit this run enabled even if the
+# verification query fails. Verify the exact enabled state.
+if [ "$WAS_ENABLED" = 0 ]; then
+  ${REMOTE_SUDO} systemctl enable "$SERVICE_NAME" || abort "systemctl enable failed for sha=$SHA"
+  ENABLE_CHANGED=1
+  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled after enable for sha=$SHA"
+else
+  [ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled for sha=$SHA"
+fi
 
 result none
 echo "install: OK sha=$SHA binary=$LIVE previous=$PREV"

@@ -43,5 +43,10 @@ reservation** and report — do not retry blindly.
 
 Commit `evidence/phase2-rerun/` (sanitized) and tell me the commit
 SHA. I will check off 0.3a, 2.1, 2.2, 2.2a, 2.3, 2.4, 2.5 with the
-artifact paths. Do not run 2.6 (live deploy) until these are
-checked off.
+artifact paths. Tasks 2.6 and 2.7 are already checked in
+`tasks.md` (Dec 26 evidence); this checklist covers only the
+2.1–2.5 evidence re-run. Do not re-run 2.6/2.7 from this checklist
+— the 2.8 drill (`make drill-health-failure-staging`) requires a
+prior running, enabled 2.6 install and a pinned
+`KNOWN_GOOD_SHA256` (64 hex) matching both the running process and
+the live binary.

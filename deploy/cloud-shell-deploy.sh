@@ -626,14 +626,14 @@ echo "[5/6] Verifying the running process checksum..."
 REMOTE_RESULT="$(
   remote_run "
 set -eu
-STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME')
-ENABLED=\$(systemctl is-enabled '$SERVICE_NAME' 2>/dev/null || echo disabled)
-[ "\$ENABLED" = enabled ]
-PID=\$(systemctl show -p MainPID --value '$SERVICE_NAME')
-[ \"\$STATE\" = active ]
-case \"\$PID\" in ''|0|*[!0-9]*) exit 31;; esac
-SUM=\$(sha256sum \"/proc/\$PID/exe\" | awk '{print \$1}')
-[ \"\$SUM\" = '$ARTIFACT_SHA256' ]
+STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME') || exit 41
+[ "\$STATE" = active ] || exit 42
+ENABLED=\$(systemctl is-enabled '$SERVICE_NAME') || exit 43
+[ "\$ENABLED" = enabled ] || exit 44
+PID=\$(systemctl show -p MainPID --value '$SERVICE_NAME') || exit 45
+case "\$PID" in ''|0|*[!0-9]*) exit 46;; esac
+SUM=\$(sha256sum "/proc/\$PID/exe" | awk '{print \$1}') || exit 47
+[ "\$SUM" = '$ARTIFACT_SHA256' ] || exit 48
 CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
 CHECKPOINT_META=unavailable
 case \"\$CHECKPOINT_PATH\" in
