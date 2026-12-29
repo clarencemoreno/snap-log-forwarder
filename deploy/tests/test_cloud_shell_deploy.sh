@@ -26,6 +26,7 @@ check_failure() {
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
+printf 'dummy-test-key\n' >"$TEST_ROOT/gate-key"
 # Explicit SSH user: the scripts must not guess it from the account email.
 export SNAP_SSH_USER=operator
 FULL_SHA="$(git -C "$REPO_DIR" rev-parse origin/main)"
@@ -38,10 +39,12 @@ check_failure "--sha must be a full 40-character" \
   "$SCRIPT" --sha abc --environment staging --dry-run-only || true
 check_failure "production requires --confirm-production" \
   "live production confirmation gate fails closed" \
-  env SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment production || true
+  env SNAP_SSH_KEY_FILE="$TEST_ROOT/gate-key" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  "$SCRIPT" --sha "$FULL_SHA" --environment production || true
 check_failure "SNAP_DEPLOY_EVIDENCE_BUCKET is required" \
   "live deployment requires durable evidence" \
-  env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
+  env SNAP_SSH_KEY_FILE="$TEST_ROOT/gate-key" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 
 # Key default: with SNAP_SSH_KEY_FILE unset and only
 # $HOME/.ssh/google_compute_engine present, key resolution must
@@ -172,10 +175,38 @@ CHECKPOINT_META=100:200'
   *bash*) echo "INSTALL_RESULT rollback=none" ;;
   *install.sh*) echo "INSTALL_RESULT rollback=none" ;;
   *MainPID*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
-  *canary_id*) exit 0 ;;
+  *canary_id*)
+    if [ -z "$_script_file" ]; then
+      echo "missing canary script on stdin" >&2
+      exit 1
+    fi
+    exec bash -s -- "${_remote_args[@]}" < "$_script_file"
+    ;;
   *CHECKPOINT_PATH*) echo '101:201' ;;
   *'rm -rf'*) exit 0 ;;
   *) if [ -n "$_script_file" ]; then exec bash -s -- "${_remote_args[@]}" < "$_script_file"; fi; echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
+esac
+EOF
+cat >"$STUB/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = "-n" ] && shift
+case "${1:-}" in
+  awk)
+    printf '%s\n' "$TEST_ROOT/canary.jsonl"
+    ;;
+  mkdir)
+    shift
+    exec mkdir "$@"
+    ;;
+  tee)
+    shift
+    exec tee "$@"
+    ;;
+  *)
+    echo "unexpected sudo command: $*" >&2
+    exit 1
+    ;;
 esac
 EOF
 cat >"$STUB/scp" <<'EOF'
@@ -212,7 +243,7 @@ case "$1" in
 esac
 EOF
 printf '#!/usr/bin/env bash\necho rustc-test\n' >"$STUB/rustc"
-chmod +x "$STUB/gcloud" "$STUB/ssh" "$STUB/scp" "$STUB/cargo" "$STUB/rustc"
+chmod +x "$STUB/gcloud" "$STUB/ssh" "$STUB/sudo" "$STUB/scp" "$STUB/cargo" "$STUB/rustc"
 # remote_run requires a pre-authorized key file; a dummy suffices for stubs.
 printf 'dummy-test-key\n' >"$TEST_ROOT/id_ed25519"
 export SNAP_SSH_KEY_FILE="$TEST_ROOT/id_ed25519"
@@ -468,6 +499,17 @@ idx = lambda prefix: next(i for i, line in enumerate(lines) if line.startswith(p
 assert idx("guard acquire") < idx("gcloud compute instances set-scheduling")
 assert idx("gcloud compute instances start") < idx("gcloud compute instances stop") < idx("guard release")
 PYORDER
+python3 - "$TEST_ROOT/live.out" "$TEST_ROOT/canary.jsonl" <<'PYCANARY'
+import json
+import sys
+from pathlib import Path
+
+output = Path(sys.argv[1]).read_text().splitlines()
+expected = next(line.removeprefix("canary_id: ") for line in output if line.startswith("canary_id: "))
+record = json.loads(Path(sys.argv[2]).read_text().splitlines()[-1])
+assert record["canary_id"] == expected, (record["canary_id"], expected)
+assert record["canary_id"] != "$2"
+PYCANARY
 PASS=$((PASS + 1))
 echo "ok successful mocked staging acquires before scheduling and stops before release"
 

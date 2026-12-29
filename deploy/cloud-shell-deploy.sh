@@ -664,7 +664,7 @@ set -eu
 SOURCE_PATH=$(sudo -n awk -F= '$1 == "SOURCE_PATHS" { print substr($0, index($0, "=") + 1) }' "$1" | awk -F, '{print $1}')
 [ -n "$SOURCE_PATH" ] || exit 32
 sudo -n mkdir -p "$(dirname "$SOURCE_PATH")"
-printf '%s\n' '{"canary_id":"$2","level":"INFO","msg":"deploy canary"}' | sudo -n tee -a "$SOURCE_PATH" >/dev/null
+printf '{"canary_id":"%s","level":"INFO","msg":"deploy canary"}\n' "$2" | sudo -n tee -a "$SOURCE_PATH" >/dev/null
 EOF
 remote_run "$CANARY_SCRIPT" "$ENV_FILE" "$CANARY_ID" || die "failed to append canary record to the watched source"
 echo "canary_id: $CANARY_ID"
