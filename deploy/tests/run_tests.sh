@@ -31,10 +31,10 @@ EOF
   cat > "$STUB/ssh" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_ROOT/ssh_calls"
-# Skip option values (-i/-o/-p/-P) and the host; the last arg is the command.
-cmd=""
+# remote_run sends `bash -s -- <printf-%q args>` with the script on stdin.
 while [ $# -gt 0 ]; do
   case "$1" in
+    -s) shift; [ "$1" = "--" ] && shift; exec bash -s -- "$@" ;;
     -i|-o|-p|-P) shift 2 ;;
     -*) shift ;;
     *) cmd="$1"; shift ;;
@@ -411,6 +411,17 @@ check "live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwar
 check ".prev kept as OLD" OLD "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder.prev")"
 case "$(cat "$FAKE_ROOT/deploy.log")" in *"deploy OK sha="*"rollback=none"*) check "deploy.log audit entry + rollback=none" yes yes ;; *) check "deploy.log audit entry + rollback=none" yes no ;; esac
 check "service running" running "$(cat "$FAKE_ROOT/svc_state")"
+
+echo "== T4b: adversarial REMOTE_STAGING_ROOT (space + \$(touch)) is data, not code =="
+setup
+mkdir -p "$FAKE_ROOT/opt/snap"
+echo OLD > "$FAKE_ROOT/opt/snap/snap-log-forwarder"; chmod +x "$FAKE_ROOT/opt/snap/snap-log-forwarder"
+echo running > "$FAKE_ROOT/svc_state"
+export REMOTE_STAGING_ROOT="$FAKE_ROOT/stage dir \$(touch $FAKE_ROOT/pwned)"
+OUT="$(run_deploy NEWBIN "$MERGED_SHA" 2>&1)"; RC=$?; unset REMOTE_STAGING_ROOT
+check "adversarial staging root: exit code" 0 $RC
+check "adversarial staging root: live binary is NEWBIN" NEWBIN "$(cat "$FAKE_ROOT/opt/snap/snap-log-forwarder")"
+[ -e "$FAKE_ROOT/pwned" ] && check "adversarial staging root: injection not executed" no yes || check "adversarial staging root: injection not executed" no no
 
 echo "== T5: first install failure (no .prev) leaves no broken binary running =="
 setup

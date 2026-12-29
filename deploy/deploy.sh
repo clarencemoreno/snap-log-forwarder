@@ -111,16 +111,25 @@ iap_tunnel_stop() {
   wait "$IAP_TUNNEL_PID" 2>/dev/null || true
 }
 
+# remote_run <script> [args...]: script is fed on stdin to `bash -s --`
+# on the remote host; args cross the boundary only via printf %q, so
+# values with spaces, quotes, $(), or backticks are data, never
+# remote-shell syntax. Exit status is the remote script's, preserved
+# across tunnel teardown. Never interpolate values into the script.
 remote_run() {
+  local script remote_cmd arg rc
+  script="$1"; shift
+  remote_cmd="bash -s --"
+  for arg in "$@"; do remote_cmd+=" $(printf '%q' "$arg")"; done
   case "$SSH_TRANSPORT" in
-    ssh)     ssh "$TRADER_HOST" "$1" ;;
+    ssh)     printf '%s\n' "$script" | ssh "$TRADER_HOST" "$remote_cmd" ;;
     gcp_iap)
       iap_tunnel_start
-      ssh -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
+      printf '%s\n' "$script" | ssh -i "$IAP_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes \
         -o StrictHostKeyChecking=accept-new \
         -o HostKeyAlias="$IAP_HOST_KEY_ALIAS" \
-        -p "$IAP_PORT" "$IAP_SSH_USER@127.0.0.1" "$1"
-      local rc=$?
+        -p "$IAP_PORT" "$IAP_SSH_USER@127.0.0.1" "$remote_cmd"
+      rc=$?
       iap_tunnel_stop
       return "$rc" ;;
     *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
@@ -315,34 +324,32 @@ REMOTE_STAGING=""
 
 fail_stage() { # confirmed failure at stage $1: clean partial staging, audit, exit
   if [ -n "$REMOTE_STAGING" ]; then
-    remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+    remote_run 'rm -rf -- "$1"' "$REMOTE_STAGING" >/dev/null 2>&1 || true
   fi
   log "deploy FAILED stage=$1 sha=$SHA checksum=$SUM operator=$(whoami) rollback=none"; exit 1
 }
 
-REMOTE_STAGING="$(remote_run "umask 077
-if [ -L '$REMOTE_STAGING_ROOT' ]; then echo 'deploy: staging root is a symlink; refusing' >&2; exit 1; fi
-mkdir -p '$REMOTE_STAGING_ROOT' || exit 1
-owner=\$(stat -c %u '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %u '$REMOTE_STAGING_ROOT')
-[ \"\$owner\" = \"\$(id -u)\" ] || { echo 'deploy: staging root not owned by the deploy user; refusing' >&2; exit 1; }
-chmod 700 '$REMOTE_STAGING_ROOT' || { echo 'deploy: cannot chmod staging root to 0700; refusing' >&2; exit 1; }
-mode=\$(stat -c %a '$REMOTE_STAGING_ROOT' 2>/dev/null || stat -f %Lp '$REMOTE_STAGING_ROOT')
-[ \"\$mode\" = \"700\" ] || { echo \"deploy: staging root mode is '\$mode', expected 700; refusing\" >&2; exit 1; }
-mktemp -d '$REMOTE_STAGING_ROOT/run.XXXXXXXX'")" || fail_stage transfer
+REMOTE_STAGING=$(remote_run 'umask 077
+if [ -L "$1" ]; then echo "deploy: staging root is a symlink; refusing" >&2; exit 1; fi
+mkdir -p -- "$1" || exit 1
+owner=$(stat -c %u "$1" 2>/dev/null || stat -f %u "$1")
+[ "$owner" = "$(id -u)" ] || { echo "deploy: staging root not owned by the deploy user; refusing" >&2; exit 1; }
+chmod 700 "$1" || { echo "deploy: cannot chmod staging root to 0700; refusing" >&2; exit 1; }
+mode=$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")
+[ "$mode" = "700" ] || { echo "deploy: staging root mode is \"$mode\", expected 700; refusing" >&2; exit 1; }
+mktemp -d -- "$1/run.XXXXXXXX"' "$REMOTE_STAGING_ROOT") || fail_stage transfer
 [ -n "$REMOTE_STAGING" ] || fail_stage transfer
 
 remote_copy "$BIN" "$REMOTE_STAGING/$BINARY_NAME.new" || fail_stage transfer
-printf '%s  %s\n' "$SUM" "$BINARY_NAME.new" | \
-  remote_run "cat > '$REMOTE_STAGING/$BINARY_NAME.new.sha256'" || fail_stage transfer
+remote_run 'printf "%s  %s\n" "$1" "$2" > "$3"' "$SUM" "$BINARY_NAME.new" "$REMOTE_STAGING/$BINARY_NAME.new.sha256" || fail_stage transfer
 remote_copy "$SCRIPT_DIR/install.sh" "$REMOTE_STAGING/install.sh" || fail_stage transfer
 
 # install.sh acquires the canonical install lock itself and holds it through
 # validation, preparation, swap, health check, and rollback.
-REMOTE_OUT="$(remote_run "
-export SHA='$SHA' INSTALL_DIR='$INSTALL_DIR' BINARY_NAME='$BINARY_NAME' STAGING_DIR='$REMOTE_STAGING' REMOTE_SUDO='$REMOTE_SUDO'
-export SERVICE_NAME='$SERVICE_NAME' DRAIN_TIMEOUT_SECS='$DRAIN_TIMEOUT_SECS'
-export HEALTH_CHECK_SECS='$HEALTH_CHECK_SECS' HEALTH_CHECK_CMD='$HEALTH_CHECK_CMD'
-bash '$REMOTE_STAGING/install.sh' '$SHA'" 2>&1)" && RC=0 || RC=$?
+REMOTE_OUT=$(remote_run 'export SHA="$1" INSTALL_DIR="$2" BINARY_NAME="$3" STAGING_DIR="$4" REMOTE_SUDO="$5"
+export SERVICE_NAME="$6" DRAIN_TIMEOUT_SECS="$7"
+export HEALTH_CHECK_SECS="$8" HEALTH_CHECK_CMD="$9"
+bash "${10}" "$1"' "$SHA" "$INSTALL_DIR" "$BINARY_NAME" "$REMOTE_STAGING" "$REMOTE_SUDO" "$SERVICE_NAME" "$DRAIN_TIMEOUT_SECS" "$HEALTH_CHECK_SECS" "$HEALTH_CHECK_CMD" "$REMOTE_STAGING/install.sh" 2>&1) && RC=0 || RC=$?
 echo "$REMOTE_OUT"
 
 # Parse only the exact, allow-listed result marker; anything else is unknown.
@@ -355,7 +362,7 @@ if [ -n "$MARKER" ]; then ROLLBACK="${MARKER#INSTALL_RESULT rollback=}"; else RO
 # no marker: retain the staging dir for manual inspection and audit
 # rollback=unknown rather than deleting evidence or claiming success.
 if [ -n "$MARKER" ]; then
-  remote_run "rm -rf '$REMOTE_STAGING'" >/dev/null 2>&1 || true
+  remote_run 'rm -rf -- "$1"' "$REMOTE_STAGING" >/dev/null 2>&1 || true
 else
   echo "deploy: outcome unknown (no result marker); retaining remote staging '$REMOTE_STAGING' for manual inspection" >&2
 fi

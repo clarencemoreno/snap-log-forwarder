@@ -109,7 +109,7 @@ if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
     [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
   done
   if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
-    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1)"
+    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1 || true)"
   fi
   [ -n "$COMPILER_VM_RESERVATION_HELPER" ] && \
     echo "cloud-shell-deploy: COMPILER_VM_RESERVATION_HELPER auto-detected ($COMPILER_VM_RESERVATION_HELPER)" >&2
@@ -353,11 +353,15 @@ remote_run() {
     ssh_user="$(printf '%s' "$ACTIVE_ACCOUNT" | tr '@.' '__')"
     echo "cloud-shell-deploy: SNAP_SSH_USER unset; derived from account ($ssh_user)" >&2
   fi
+  # Script on stdin via `bash -s --`; args cross only via printf %q.
+  local remote_cmd arg
+  remote_cmd="bash -s --"
+  for arg in "${@:2}"; do remote_cmd+=" $(printf '%q' "$arg")"; done
   rc=0
-  ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
+  printf '%s\n' "$1" | ssh -i "$key_file" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=accept-new \
     -o HostKeyAlias="$GCP_PROJECT-$GCP_ZONE-$TARGET_INSTANCE" \
-    -p "$port" "$ssh_user@127.0.0.1" "$1" || rc=$?
+    -p "$port" "$ssh_user@127.0.0.1" "$remote_cmd" || rc=$?
   kill "$tunnel_pid" 2>/dev/null || true
   wait "$tunnel_pid" 2>/dev/null || true
   return "$rc"
@@ -426,14 +430,12 @@ schedule_staging_auto_stop() {
   attempt_out="$(mktemp)"
   while [ "$waited" -lt 120 ]; do
     reservation_verify || die "compiler VM reservation ownership lost"
-    if remote_run "
-set -eu
+    if remote_run 'set -eu
 sudo -n systemd-run \
   --unit=snap-deploy-auto-stop \
-  --on-active=${STAGING_AUTO_STOP_SECS}s \
+  --on-active="$1"s \
   --timer-property=AccuracySec=1s \
-  /usr/bin/systemctl poweroff
-" >"$attempt_out" 2>&1; then
+  /usr/bin/systemctl poweroff' "$STAGING_AUTO_STOP_SECS" >"$attempt_out" 2>&1; then
       echo "[OK] Staging VM auto-stop scheduled for ${STAGING_AUTO_STOP_SECS}s"
       rm -f "$attempt_out"
       return 0
@@ -482,23 +484,25 @@ echo "[1/6] Checking GCP/IAP access and runtime service preconditions..."
 # actual value as KEY=value lines and never aborts on a failed check, so a
 # failure names the missing piece instead of only "remote preflight failed".
 # The live gate below uses the same collector and fails if any check fails.
-PREFLIGHT_RAW="$(remote_run "# snap-preflight-collector
-STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
-EXEC_PATH=\$(systemctl show -p ExecStart --value '$SERVICE_NAME' 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' || true)
-SIGNAL=\$(systemctl show -p KillSignal --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
-TIMEOUT=\$(systemctl show -p TimeoutStopUSec --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
-ENV_FILES=\$(systemctl show -p EnvironmentFiles --value '$SERVICE_NAME' 2>/dev/null || echo unavailable)
-if [ -d '$INSTALL_DIR' ]; then INSTALL_DIR_EXISTS=yes; else INSTALL_DIR_EXISTS=no; fi
+read -r -d '' PREFLIGHT_SCRIPT <<'EOF' || true
+# snap-preflight-collector
+STATE=$(systemctl show -p ActiveState --value "$1" 2>/dev/null || echo unavailable)
+EXEC_PATH=$(systemctl show -p ExecStart --value "$1" 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' || true)
+SIGNAL=$(systemctl show -p KillSignal --value "$1" 2>/dev/null || echo unavailable)
+TIMEOUT=$(systemctl show -p TimeoutStopUSec --value "$1" 2>/dev/null || echo unavailable)
+ENV_FILES=$(systemctl show -p EnvironmentFiles --value "$1" 2>/dev/null || echo unavailable)
+if [ -d "$2" ]; then INSTALL_DIR_EXISTS=yes; else INSTALL_DIR_EXISTS=no; fi
 if [ -d /run/lock/snap-deploy ]; then LOCK_DIR_EXISTS=yes; else LOCK_DIR_EXISTS=no; fi
-if printf '%s\n' \"\$ENV_FILES\" | awk -v expected='$ENV_FILE' '{ for (i = 1; i <= NF; i++) if (\$i == expected) found = 1 } END { exit !found }'; then ENV_FILE_LISTED=yes; else ENV_FILE_LISTED=no; fi
-if sudo -n test -w '$INSTALL_DIR' 2>/dev/null; then SUDO_WRITABLE=yes; else SUDO_WRITABLE=no; fi
-CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE' 2>/dev/null || true)
+if printf '%s\n' "$ENV_FILES" | awk -v expected="$3" '{ for (i = 1; i <= NF; i++) if ($i == expected) found = 1 } END { exit !found }'; then ENV_FILE_LISTED=yes; else ENV_FILE_LISTED=no; fi
+if sudo -n test -w "$2" 2>/dev/null; then SUDO_WRITABLE=yes; else SUDO_WRITABLE=no; fi
+CHECKPOINT_PATH=$(sudo -n awk -F= '$1 == "CHECKPOINT_PATH" { path = substr($0, index($0, "=") + 1) } END { print path }' "$3" 2>/dev/null || true)
 CHECKPOINT_META=unavailable
-case \"\$CHECKPOINT_PATH\" in
-  /*) CHECKPOINT_META=\$(stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || echo unavailable);;
+case "$CHECKPOINT_PATH" in
+  /*) CHECKPOINT_META=$(stat -c '%s:%Y' "$CHECKPOINT_PATH" 2>/dev/null || echo unavailable);;
 esac
-printf 'STATE=%s\nEXEC_PATH=%s\nSIGNAL=%s\nTIMEOUT=%s\nENV_FILES=%s\nINSTALL_DIR_EXISTS=%s\nLOCK_DIR_EXISTS=%s\nENV_FILE_LISTED=%s\nSUDO_WRITABLE=%s\nCHECKPOINT_PATH=%s\nCHECKPOINT_META=%s\n' \"\$STATE\" \"\$EXEC_PATH\" \"\$SIGNAL\" \"\$TIMEOUT\" \"\$ENV_FILES\" \"\$INSTALL_DIR_EXISTS\" \"\$LOCK_DIR_EXISTS\" \"\$ENV_FILE_LISTED\" \"\$SUDO_WRITABLE\" \"\$CHECKPOINT_PATH\" \"\$CHECKPOINT_META\"
-")" || die "remote preflight failed; runtime VM was not changed"
+printf 'STATE=%s\nEXEC_PATH=%s\nSIGNAL=%s\nTIMEOUT=%s\nENV_FILES=%s\nINSTALL_DIR_EXISTS=%s\nLOCK_DIR_EXISTS=%s\nENV_FILE_LISTED=%s\nSUDO_WRITABLE=%s\nCHECKPOINT_PATH=%s\nCHECKPOINT_META=%s\n' "$STATE" "$EXEC_PATH" "$SIGNAL" "$TIMEOUT" "$ENV_FILES" "$INSTALL_DIR_EXISTS" "$LOCK_DIR_EXISTS" "$ENV_FILE_LISTED" "$SUDO_WRITABLE" "$CHECKPOINT_PATH" "$CHECKPOINT_META"
+EOF
+PREFLIGHT_RAW="$(remote_run "$PREFLIGHT_SCRIPT" "$SERVICE_NAME" "$INSTALL_DIR" "$ENV_FILE")" || die "remote preflight failed; runtime VM was not changed"
 
 REMOTE_STATE=""; REMOTE_EXEC_PATH=""; REMOTE_SIGNAL=""; REMOTE_TIMEOUT=""
 REMOTE_ENV_FILES=""; REMOTE_INSTALL_DIR_EXISTS=""; REMOTE_LOCK_DIR_EXISTS=""
@@ -615,7 +619,6 @@ printf 'Type DEPLOY to continue: '
 read -r CONFIRM
 [ "$CONFIRM" = "DEPLOY" ] || die "live deployment cancelled"
 
-DEPLOYED_AT="$(date -u +%FT%TZ)"
 echo "[4/6] Deploying and running the reviewed atomic installer..."
 if [ "$ENVIRONMENT" = staging ]; then
   reservation_verify || die "compiler VM reservation ownership lost"
@@ -624,25 +627,24 @@ env "${DEPLOY_ENV[@]}" "$REPO_DIR/deploy/deploy.sh" "$FULL_SHA"
 echo "[OK] Installer completed with a confirmed success marker"
 
 echo "[5/6] Verifying the running process checksum..."
-REMOTE_RESULT="$(
-  remote_run "
+read -r -d '' VERIFY_SCRIPT <<'EOF' || true
 set -eu
-STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME') || exit 41
-[ "\$STATE" = active ] || exit 42
-ENABLED=\$(systemctl is-enabled '$SERVICE_NAME') || exit 43
-[ "\$ENABLED" = enabled ] || exit 44
-PID=\$(systemctl show -p MainPID --value '$SERVICE_NAME') || exit 45
-case "\$PID" in ''|0|*[!0-9]*) exit 46;; esac
-SUM=\$(sha256sum "/proc/\$PID/exe" | awk '{print \$1}') || exit 47
-[ "\$SUM" = '$ARTIFACT_SHA256' ] || exit 48
-CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
+STATE=$(systemctl show -p ActiveState --value "$1") || exit 41
+[ "$STATE" = active ] || exit 42
+ENABLED=$(systemctl is-enabled "$1") || exit 43
+[ "$ENABLED" = enabled ] || exit 44
+PID=$(systemctl show -p MainPID --value "$1") || exit 45
+case "$PID" in ''|0|*[!0-9]*) exit 46;; esac
+SUM=$(sha256sum "/proc/$PID/exe" | awk '{print $1}') || exit 47
+[ "$SUM" = "$2" ] || exit 48
+CHECKPOINT_PATH=$(sudo -n awk -F= '$1 == "CHECKPOINT_PATH" { path = substr($0, index($0, "=") + 1) } END { print path }' "$3")
 CHECKPOINT_META=unavailable
-case \"\$CHECKPOINT_PATH\" in
-  /*) CHECKPOINT_META=\$(stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true);;
+case "$CHECKPOINT_PATH" in
+  /*) CHECKPOINT_META=$(stat -c '%s:%Y' "$CHECKPOINT_PATH" 2>/dev/null || true);;
 esac
-printf '%s|%s|%s|%s|%s\n' \"\$STATE\" \"\$ENABLED\" \"\$PID\" \"\$SUM\" \"\$CHECKPOINT_META\"
-"
-)" || die "runtime binary verification failed after deployment"
+printf '%s|%s|%s|%s|%s\n' "$STATE" "$ENABLED" "$PID" "$SUM" "$CHECKPOINT_META"
+EOF
+REMOTE_RESULT="$(remote_run "$VERIFY_SCRIPT" "$SERVICE_NAME" "$ARTIFACT_SHA256" "$ENV_FILE")" || die "runtime binary verification failed after deployment"
 IFS='|' read -r VERIFY_STATE VERIFY_ENABLED VERIFY_PID VERIFY_SHA VERIFY_CHECKPOINT \
   <<<"$REMOTE_RESULT"
 echo "[OK] Runtime verification: state=$VERIFY_STATE enabled=$VERIFY_ENABLED pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT (pre-deploy checkpoint=$PRE_DEPLOY_CHECKPOINT_META)"
@@ -653,13 +655,14 @@ echo "[6/6] Generating a canary record and waiting for its Cloud Logging deliver
 # in Cloud Logging. A deploy with no new source lines must not pass
 # on a stale or unrelated record.
 CANARY_ID="snap-deploy-canary-${FULL_SHA}-$(date -u +%s)"
-remote_run "
+read -r -d '' CANARY_SCRIPT <<'EOF' || true
 set -eu
-SOURCE_PATH=\$(sudo -n awk -F= '\$1 == \"SOURCE_PATHS\" { print substr(\$0, index(\$0, \"=\") + 1) }' '$ENV_FILE' | awk -F, '{print \$1}')
-[ -n \"\$SOURCE_PATH\" ] || exit 32
-sudo -n mkdir -p \"\$(dirname \"\$SOURCE_PATH\")\"
-printf '%s\n' '{\"canary_id\":\"$CANARY_ID\",\"level\":\"INFO\",\"msg\":\"deploy canary\"}' | sudo -n tee -a \"\$SOURCE_PATH\" >/dev/null
-" || die "failed to append canary record to the watched source"
+SOURCE_PATH=$(sudo -n awk -F= '$1 == "SOURCE_PATHS" { print substr($0, index($0, "=") + 1) }' "$1" | awk -F, '{print $1}')
+[ -n "$SOURCE_PATH" ] || exit 32
+sudo -n mkdir -p "$(dirname "$SOURCE_PATH")"
+printf '%s\n' '{"canary_id":"$2","level":"INFO","msg":"deploy canary"}' | sudo -n tee -a "$SOURCE_PATH" >/dev/null
+EOF
+remote_run "$CANARY_SCRIPT" "$ENV_FILE" "$CANARY_ID" || die "failed to append canary record to the watched source"
 echo "canary_id: $CANARY_ID"
 LOG_SEEN=0
 WAITED=0
@@ -682,18 +685,24 @@ done
 # Require the checkpoint to have advanced past the pre-deploy capture:
 # delivery of the canary must be reflected in the source checkpoint,
 # not just in Cloud Logging.
-POST_CANARY_CHECKPOINT="$(
-  remote_run "
+read -r -d '' POST_CANARY_SCRIPT <<'EOF' || true
 set -eu
-CHECKPOINT_PATH=\$(sudo -n awk -F= '\$1 == \"CHECKPOINT_PATH\" { path = substr(\$0, index(\$0, \"=\") + 1) } END { print path }' '$ENV_FILE')
-case \"\$CHECKPOINT_PATH\" in
-  /*) stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true;;
+CHECKPOINT_PATH=$(sudo -n awk -F= '$1 == "CHECKPOINT_PATH" { path = substr($0, index($0, "=") + 1) } END { print path }' "$1")
+case "$CHECKPOINT_PATH" in
+  /*) stat -c '%s:%Y' "$CHECKPOINT_PATH" 2>/dev/null || true;;
 esac
-" || true
-)"
-[ -n "$POST_CANARY_CHECKPOINT" ] && [ "$POST_CANARY_CHECKPOINT" != "$PRE_DEPLOY_CHECKPOINT_META" ] \
-  || die "checkpoint did not advance after canary $CANARY_ID (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT)"
-
+EOF
+POST_CANARY_CHECKPOINT="$(remote_run "$POST_CANARY_SCRIPT" "$ENV_FILE")" || true
+# Gate: the checkpoint must be captured on both sides and must have
+# advanced past the pre-deploy capture. An empty/unavailable capture
+# on either side blocks the deploy — it must not pass silently.
+if [ -z "${PRE_DEPLOY_CHECKPOINT_META:-}" ] || [ "$PRE_DEPLOY_CHECKPOINT_META" = unavailable ] \
+  || [ -z "${POST_CANARY_CHECKPOINT:-}" ] || [ "$POST_CANARY_CHECKPOINT" = unavailable ]; then
+  die "checkpoint unavailable (pre-deploy='${PRE_DEPLOY_CHECKPOINT_META:-<empty>}' post='${POST_CANARY_CHECKPOINT:-<empty>}'); next step: verify CHECKPOINT_PATH in $ENV_FILE points at a readable checkpoint file on the target, then re-run the deploy"
+fi
+if [ "$POST_CANARY_CHECKPOINT" = "$PRE_DEPLOY_CHECKPOINT_META" ]; then
+  die "checkpoint did not advance after canary (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT); next step: check the service is consuming the watched source and the checkpoint file is writable, then re-run the deploy"
+fi
 echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID, checkpoint $POST_CANARY_CHECKPOINT)"
 if [ "$ENVIRONMENT" = staging ]; then
   echo "[OK] Deployment checks complete; finalizing owned VM lifecycle and evidence"

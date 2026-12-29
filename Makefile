@@ -31,7 +31,7 @@ test:
 	cargo test -- --test-threads=1
 
 # Deploy script harness (stubbed ssh/scp/systemctl; no VM access required).
-test-deploy:
+test-deploy: deploy-lint
 	bash deploy/tests/run_tests.sh
 
 # Opt-in real-Linux integration suite for the deploy path (destructive;
@@ -41,7 +41,7 @@ test-deploy-integration:
 	bash deploy/tests/integration.sh
 
 # Cloud Shell wrapper harness (stubbed gcloud/cargo; no VM mutation).
-test-cloud-shell-deploy:
+test-cloud-shell-deploy: deploy-lint
 	bash deploy/tests/test_cloud_shell_deploy.sh
 
 # 2.8 drill harness (stubbed gcloud/ssh/reservation helper; no VM access).
@@ -73,12 +73,12 @@ bootstrap:
 		esac; \
 	fi
 
-# Lint the deploy scripts (syntax + shellcheck when available).
+# Lint the deploy scripts (syntax + shellcheck, mandatory).
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint: bootstrap
-	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/drill-health-failure.sh deploy/release-staging-lease.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh deploy/tests/test_drill_health_failure.sh deploy/tests/test_release_staging_lease.sh; do \
+	@for f in deploy/*.sh deploy/tests/*.sh; do \
 		bash -n "$$f" || { echo "deploy-lint: FAIL bash -n $$f (syntax error; see output above) — fix the syntax, then re-run make deploy-lint" >&2; exit 1; }; \
-		shellcheck -S warning -x "$$f" || { echo "deploy-lint: FAIL shellcheck $$f (see findings above) — fix the warning, then re-run make deploy-lint" >&2; exit 1; }; \
+		shellcheck --shell=bash --severity=warning --external-sources "$$f" || { echo "deploy-lint: FAIL shellcheck $$f (see findings above) — fix the warning, then re-run make deploy-lint" >&2; exit 1; }; \
 	done
 	@echo "deploy-lint: OK"
 
@@ -93,19 +93,19 @@ build-release:
 
 # Staged, manual deploy workflow. Each target is independently invokable;
 # nothing here reaches the runtime VM except the explicit deploy wrappers.
-deploy-dry-run:
+deploy-dry-run: deploy-lint
 	@test -n "$(SHA)" || { echo "usage: make deploy-dry-run SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
 	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
 	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)" --dry-run
 
-deploy-live:
+deploy-live: deploy-lint
 	@test -n "$(SHA)" || { echo "usage: make deploy-live SHA=<merged-sha> TRADER_HOST=<user@internal-ip>" >&2; exit 2; }
 	@test -n "$(TRADER_HOST)" || { echo "TRADER_HOST is required" >&2; exit 2; }
 	SHA="$(SHA)" TRADER_HOST="$(TRADER_HOST)" deploy/deploy.sh "$(SHA)"
 
 # Operator-run Google Cloud Shell deployment. A live production deploy requires
 # CONFIRM_PRODUCTION=1, an interactive "DEPLOY" response, and an evidence bucket.
-deploy-cloud-shell:
+deploy-cloud-shell: deploy-lint
 	@test -n "$(SHA)" || { echo "usage: make deploy-cloud-shell SHA=<merged-sha> ENVIRONMENT=<staging|production>" >&2; exit 2; }
 	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
 	@deploy/setup-cloud-shell.sh

@@ -6,20 +6,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$REPO_DIR/deploy/cloud-shell-deploy.sh"
 PASS=0
+FAILS=0
 
 check_failure() {
   local expected="$1" message="$2"
   shift 2
   if "$@" >"$TEST_ROOT/out" 2>&1; then
     echo "FAIL $message: command unexpectedly succeeded" >&2
-    exit 1
+    FAILS=$((FAILS + 1)); return 1
   fi
-  grep -Fq -- "$expected" "$TEST_ROOT/out" \
-    || {
-      echo "FAIL $message: expected '$expected'" >&2
-      cat "$TEST_ROOT/out" >&2
-      exit 1
-    }
+  if ! grep -Fq -- "$expected" "$TEST_ROOT/out"; then
+    echo "FAIL $message: expected '$expected'" >&2
+    cat "$TEST_ROOT/out" >&2
+    FAILS=$((FAILS + 1)); return 1
+  fi
   PASS=$((PASS + 1))
   echo "ok $message"
 }
@@ -32,19 +32,24 @@ FULL_SHA="$(git -C "$REPO_DIR" rev-parse origin/main)"
 
 check_failure "--environment is required" \
   "missing environment fails" \
-  "$SCRIPT" --sha "$FULL_SHA"
+  "$SCRIPT" --sha "$FULL_SHA" || true
 check_failure "--sha must be a full 40-character" \
   "short SHA fails" \
-  "$SCRIPT" --sha abc --environment staging --dry-run-only
+  "$SCRIPT" --sha abc --environment staging --dry-run-only || true
 check_failure "production requires --confirm-production" \
   "live production confirmation gate fails closed" \
-  env SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment production
+  env SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment production || true
 check_failure "SNAP_DEPLOY_EVIDENCE_BUCKET is required" \
   "live deployment requires durable evidence" \
-  env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 
 STUB="$TEST_ROOT/bin"
 mkdir -p "$STUB"
+cat >"$STUB/uname" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac
+EOF
+chmod +x "$STUB/uname"
 cat >"$STUB/gcloud" <<'EOF'
 #!/usr/bin/env bash
 set -e
@@ -90,7 +95,22 @@ if [ "${FAKE_SSH_FAIL:-0}" = 1 ]; then
   echo "ssh: connect to host 127.0.0.1: Connection reset by peer" >&2
   exit 255
 fi
-case "$*" in
+# remote_run sends `bash -s -- <args>` with the script on stdin.
+_script_file=""
+_remote_args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) shift; [ "$1" = "--" ] && shift; _remote_args=("$@"); break ;;
+    -i|-o|-p|-P) shift 2 ;;
+    -*) shift ;;
+    bash\ -s\ --*) eval "set -- $1"; shift 2; [ "$1" = "--" ] && shift; _remote_args=("$@"); break ;;
+    *) shift ;;
+  esac
+done
+if [ "${#_remote_args[@]}" -gt 0 ]; then
+  _script_file="$(mktemp)"; cat > "$_script_file"
+fi
+case "$(cat "$_script_file" 2>/dev/null)" in
   *snap-preflight-collector*)
     if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
       _collector='STATE=active
@@ -130,11 +150,14 @@ CHECKPOINT_META=100:200'
     fi
     ;;
   *systemd-run*) exit 0 ;;
-  *"mktemp -d "*) echo /tmp/snap-deploy-staging/run.fake ;;
-  *"bash "*"/install.sh"*) echo "INSTALL_RESULT rollback=none" ;;
-  *"MainPID"*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
-  *"cat > "*|*"rm -rf "*) exit 0 ;;
-  *) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
+  *mktemp*) echo /tmp/snap-deploy-staging/run.fake ;;
+  *bash*) echo "INSTALL_RESULT rollback=none" ;;
+  *install.sh*) echo "INSTALL_RESULT rollback=none" ;;
+  *MainPID*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
+  *canary_id*) exit 0 ;;
+  *CHECKPOINT_PATH*) echo '101:201' ;;
+  *'rm -rf'*) exit 0 ;;
+  *) if [ -n "$_script_file" ]; then exec bash -s -- "${_remote_args[@]}" < "$_script_file"; fi; echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
 esac
 EOF
 cat >"$STUB/scp" <<'EOF'
@@ -162,7 +185,10 @@ case "$1" in
   test) exit 0 ;;
   build)
     mkdir -p target/release
-    cp "$(type -P true)" target/release/snap-log-forwarder
+    # Minimal ELF64 x86-64 header: `file` reports ELF 64-bit x86-64,
+    # which is what make-build-manifest requires (host `true` is Mach-O
+    # on macOS, ELF on Linux).
+    python3 -c 'import struct,sys; sys.stdout.buffer.write(b"\x7fELF"+bytes([2,1,1,0])+b"\x00"*8+struct.pack("<HHIQQQIHHHHHH",2,62,1,0,0,0,0,64,0,0,0,0,0))' > target/release/snap-log-forwarder
     ;;
   *) exit 1 ;;
 esac
@@ -176,27 +202,26 @@ export SNAP_SSH_KEY_FILE="$TEST_ROOT/id_ed25519"
 check_failure "remote preflight failed" \
   "production dry-run is exempt from confirmation but still gated by preflight" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
-  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment production --dry-run-only || true
 
 # An ssh failure inside remote_run must return to the caller (which dies
 # with "remote preflight failed"), not kill the script silently via set -e.
 check_failure "remote preflight failed" \
   "ssh failure in remote_run returns to caller instead of silent set -e exit" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_SSH_FAIL=1 \
-  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only || true
 
 PATH="$STUB:$PATH" \
 TEST_ROOT="$TEST_ROOT" \
 SNAP_DEPLOY_EVIDENCE_BUCKET="" \
 make -C "$REPO_DIR" -s deploy-cloud-shell \
   SHA="$FULL_SHA" ENVIRONMENT=staging DRY_RUN_ONLY=1 \
-  >"$TEST_ROOT/dry-run.out" 2>&1 || { cat "$TEST_ROOT/dry-run.out"; exit 1; }
+  >"$TEST_ROOT/dry-run.out" 2>&1 || { cat "$TEST_ROOT/dry-run.out"; FAILS=$((FAILS + 1)); }
 
-grep -Fq "dry-run-only completed; runtime VM was not changed" \
-  "$TEST_ROOT/dry-run.out"
-grep -Fq "dry-run: would transfer" "$TEST_ROOT/dry-run.out"
-grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls"
-grep -Eq '^-i ' "$TEST_ROOT/ssh-calls"
+grep -Fq "dry-run-only completed; runtime VM was not changed" "$TEST_ROOT/dry-run.out" || { echo "FAIL grep assertion at line 210" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "dry-run: would transfer" "$TEST_ROOT/dry-run.out" || { echo "FAIL grep assertion at line 212" >&2; FAILS=$((FAILS + 1)); }
+grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
+grep -Eq '^-i ' "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
 ! grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute scp ' "$TEST_ROOT/gcloud-calls"
@@ -207,12 +232,12 @@ echo "ok dry-run performs build validation and only read-only IAP preflight"
 : >"$TEST_ROOT/cargo-calls"
 env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
-  >"$TEST_ROOT/preflight-only.out" 2>&1 || { cat "$TEST_ROOT/preflight-only.out"; exit 1; }
-grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only.out"
-grep -Fq "preflight: PASS exec_start" "$TEST_ROOT/preflight-only.out"
-grep -Fq "preflight: PASS install_dir" "$TEST_ROOT/preflight-only.out"
+  >"$TEST_ROOT/preflight-only.out" 2>&1 || { cat "$TEST_ROOT/preflight-only.out"; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only.out" || { echo "FAIL grep assertion at line 226" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight: PASS exec_start" "$TEST_ROOT/preflight-only.out" || { echo "FAIL grep assertion at line 227" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight: PASS install_dir" "$TEST_ROOT/preflight-only.out" || { echo "FAIL grep assertion at line 228" >&2; FAILS=$((FAILS + 1)); }
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
-[ ! -s "$TEST_ROOT/cargo-calls" ]
+[ ! -s "$TEST_ROOT/cargo-calls" ] || { echo "FAIL cargo-calls not empty" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok preflight-only passes without build, transfer, or VM lifecycle"
 
@@ -229,11 +254,11 @@ chmod +x "$ARM64_STUB/uname"
 check_failure "Cloud Shell deployment requires x86_64" \
   "live deploy still requires x86_64 on an arm64 host" \
   env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
-  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
-  >"$TEST_ROOT/preflight-arm64.out" 2>&1 || { cat "$TEST_ROOT/preflight-arm64.out"; exit 1; }
-grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-arm64.out"
+  >"$TEST_ROOT/preflight-arm64.out" 2>&1 || { cat "$TEST_ROOT/preflight-arm64.out"; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-arm64.out" || { echo "FAIL grep assertion at line 251" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok preflight-only runs on an arm64 host"
 
@@ -241,10 +266,10 @@ echo "ok preflight-only runs on an arm64 host"
 check_failure "preflight-only: FAILED" \
   "preflight-only reports each failing check and exits non-zero" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
-  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
-grep -Fq "preflight: FAIL exec_start" "$TEST_ROOT/out"
-grep -Fq "preflight: FAIL install_dir" "$TEST_ROOT/out"
-grep -Fq "preflight: FAIL lock_dir" "$TEST_ROOT/out"
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only || true
+grep -Fq "preflight: FAIL exec_start" "$TEST_ROOT/out" || { echo "FAIL grep assertion at line 260" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight: FAIL install_dir" "$TEST_ROOT/out" || { echo "FAIL grep assertion at line 261" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight: FAIL lock_dir" "$TEST_ROOT/out" || { echo "FAIL grep assertion at line 262" >&2; FAILS=$((FAILS + 1)); }
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok preflight-only failure names every failing check"
@@ -254,14 +279,14 @@ echo "ok preflight-only failure names every failing check"
 : >"$TEST_ROOT/gcloud-calls"
 env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
-  >"$TEST_ROOT/preflight-only-bucket.out" 2>&1 || { cat "$TEST_ROOT/preflight-only-bucket.out"; exit 1; }
-grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only-bucket.out"
+  >"$TEST_ROOT/preflight-only-bucket.out" 2>&1 || { cat "$TEST_ROOT/preflight-only-bucket.out"; FAILS=$((FAILS + 1)); }
+grep -Fq "preflight-only: all checks passed" "$TEST_ROOT/preflight-only-bucket.out" || { echo "FAIL grep assertion at line 273" >&2; FAILS=$((FAILS + 1)); }
 ! grep -Eq '^storage cp ' "$TEST_ROOT/gcloud-calls"
 ! grep -Eq '^compute ssh ' "$TEST_ROOT/gcloud-calls"
-grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls"
-grep -Fq "IdentitiesOnly=yes" "$TEST_ROOT/ssh-calls"
-grep -Fq "HostKeyAlias=portfolio-manager-485109-us-central1-a-titan-compiler-vm" "$TEST_ROOT/ssh-calls"
-grep -Fq "operator@127.0.0.1" "$TEST_ROOT/ssh-calls"
+grep -Eq '^compute start-iap-tunnel ' "$TEST_ROOT/gcloud-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "IdentitiesOnly=yes" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 277" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "HostKeyAlias=portfolio-manager-485109-us-central1-a-titan-compiler-vm" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 278" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "operator@127.0.0.1" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 279" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok preflight-only uses explicit SSH user and stable HostKeyAlias"
 
@@ -270,9 +295,9 @@ env -u SNAP_SSH_USER PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
   >"$TEST_ROOT/preflight-derived-user.out" 2>&1 \
-  || { cat "$TEST_ROOT/preflight-derived-user.out"; exit 1; }
-grep -Fq "SNAP_SSH_USER unset; derived from account (operator_example_com)" "$TEST_ROOT/preflight-derived-user.out"
-grep -Fq "operator_example_com@127.0.0.1" "$TEST_ROOT/ssh-calls"
+  || { cat "$TEST_ROOT/preflight-derived-user.out"; FAILS=$((FAILS + 1)); }
+grep -Fq "SNAP_SSH_USER unset; derived from account (operator_example_com)" "$TEST_ROOT/preflight-derived-user.out" || { echo "FAIL grep assertion at line 289" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "operator_example_com@127.0.0.1" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 290" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok preflight-only defaults SNAP_SSH_USER from the active account"
 
@@ -280,7 +305,7 @@ echo "ok preflight-only defaults SNAP_SSH_USER from the active account"
 check_failure "preflight-only: FAILED" \
   "preflight-only failure with evidence bucket uploads nothing" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_PREFLIGHT_BAD=1 \
-  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
+  SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only || true
 ! grep -Eq '^storage cp ' "$TEST_ROOT/gcloud-calls"
 PASS=$((PASS + 1))
 echo "ok preflight-only failure with evidence bucket uploads nothing"
@@ -304,7 +329,7 @@ for spec in \
     FAKE_PREFLIGHT_OVERRIDE="${spec#*:}" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
     "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only
   ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)|compute scp" "$TEST_ROOT/gcloud-calls"
-  [ ! -s "$TEST_ROOT/cargo-calls" ]
+[ ! -s "$TEST_ROOT/cargo-calls" ] || { echo "FAIL cargo-calls not empty" >&2; FAILS=$((FAILS + 1)); }
 done
 echo "ok preflight-only fails on each check in isolation without side effects"
 
@@ -321,7 +346,7 @@ for good_timeout in 35sec 35s 35 1min 0.5s 2h "1min 30s" "1h 30min" "1min 22s"; 
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
     FAKE_PREFLIGHT_OVERRIDE="TIMEOUT=$good_timeout" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
     "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
-    >"$TEST_ROOT/preflight-timeout.out" 2>&1 || { cat "$TEST_ROOT/preflight-timeout.out"; exit 1; }
+    >"$TEST_ROOT/preflight-timeout.out" 2>&1 || { cat "$TEST_ROOT/preflight-timeout.out"; FAILS=$((FAILS + 1)); }
   grep -Fq "preflight: PASS stop_timeout (actual=$good_timeout)" "$TEST_ROOT/preflight-timeout.out"
 done
 PASS=$((PASS + 1))
@@ -330,14 +355,14 @@ echo "ok stop_timeout accepts only positive finite durations"
 check_failure "read-only dry run requires an already-running" \
   "stopped VM dry-run refuses without mutating" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" FAKE_VM_STATUS=TERMINATED \
-  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --dry-run-only
+  SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging --dry-run-only || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "live staging requires COMPILER_VM_RESERVATION_HELPER" \
   "missing shared guard fails closed" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
-  COMPILER_VM_RESERVATION_HELPER="" "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  COMPILER_VM_RESERVATION_HELPER="" "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 
 cat >"$TEST_ROOT/fake_guard.py" <<'PYGUARD'
@@ -377,7 +402,7 @@ check_failure "compiler VM reservation unavailable" \
   "conflicting reservation fails without VM mutation" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_LOCK_CONFLICT=1 \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 
 : >"$TEST_ROOT/gcloud-calls"
@@ -385,7 +410,7 @@ check_failure "refusing to take over a running staging VM" \
   "running VM refused even after guard acquisition" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 ! grep -q "^release " "$TEST_ROOT/guard-calls"
 : >"$TEST_ROOT/gcloud-calls"
@@ -394,9 +419,9 @@ check_failure "failed to start staging VM" \
   "uncertain start attempts owned shutdown and retains reservation" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED FAKE_START_FAIL=1 \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
-grep -Eq '^compute instances start ' "$TEST_ROOT/gcloud-calls"
-grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
+grep -Eq '^compute instances start ' "$TEST_ROOT/gcloud-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
+grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
 grep -q '^verify ' "$TEST_ROOT/guard-calls"
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
 
@@ -404,7 +429,7 @@ grep -q '^verify ' "$TEST_ROOT/guard-calls"
 printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
   FAKE_VM_STATUS=TERMINATED "$SCRIPT" --sha "$FULL_SHA" --environment staging \
-  >"$TEST_ROOT/live.out" 2>&1 || { cat "$TEST_ROOT/live.out"; exit 1; }
+  >"$TEST_ROOT/live.out" 2>&1 || { cat "$TEST_ROOT/live.out"; FAILS=$((FAILS + 1)); }
 python3 - "$TEST_ROOT/events" <<'PYORDER'
 import sys
 from pathlib import Path
@@ -416,6 +441,13 @@ PYORDER
 PASS=$((PASS + 1))
 echo "ok successful mocked staging acquires before scheduling and stops before release"
 
+# Checkpoint gate: an unavailable pre-deploy checkpoint must block the
+# live deploy with a clear error, not pass silently.
+export STUB SCRIPT FULL_SHA TEST_ROOT
+check_failure "checkpoint unavailable" \
+  "unavailable checkpoint blocks live deploy" \
+  bash -c 'printf "DEPLOY\n" | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED FAKE_PREFLIGHT_OVERRIDE=CHECKPOINT_META=unavailable "$SCRIPT" --sha "$FULL_SHA" --environment staging' || true
+
 # 2.5d: finish() polls describe until TERMINATED before releasing; a
 # VM that never reaches TERMINATED retains the reservation.
 : >"$TEST_ROOT/events"; : >"$TEST_ROOT/gcloud-calls"; : >"$TEST_ROOT/guard-calls"
@@ -424,7 +456,7 @@ printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
   FAKE_VM_STATUS=TERMINATED FAKE_STOP_POLL=1 STAGING_STOP_POLL_SECS=1 \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging >"$TEST_ROOT/poll.out" 2>&1 \
-  || { cat "$TEST_ROOT/poll.out"; exit 1; }
+  || { cat "$TEST_ROOT/poll.out"; FAILS=$((FAILS + 1)); }
 python3 - "$TEST_ROOT/events" "$TEST_ROOT/describe-count" <<'PYPOLL'
 import sys
 from pathlib import Path
@@ -444,7 +476,7 @@ check_failure "staging shutdown unconfirmed" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
   FAKE_STOP_NEVER=1 STAGING_STOP_TIMEOUT_SECS=2 STAGING_STOP_POLL_SECS=1 \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
 
 # Reservation guard failure modes (task 1.5): acquire failure mutates
@@ -457,7 +489,7 @@ check_failure "compiler VM reservation unavailable" \
   "acquire failure mutates nothing and releases nothing" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_GUARD_ACQUIRE=1 \
-  "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
 
@@ -469,7 +501,7 @@ check_failure "compiler VM reservation ownership lost" \
   "ownership lost mid-run stops before deploy.sh and retains reservation" \
   env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
-  FAKE_GUARD_VERIFY_FAIL_AFTER=1 "$SCRIPT" --sha "$FULL_SHA" --environment staging
+  FAKE_GUARD_VERIFY_FAIL_AFTER=1 "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -q 'install.sh' "$TEST_ROOT/ssh-calls"
 ! grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
@@ -487,7 +519,7 @@ printf 'DEPLOY\n' | check_failure "compiler VM reservation ownership lost" \
   COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED \
   FAKE_GUARD_VERIFY_FAIL_AT=4 "$SCRIPT" --sha "$FULL_SHA" --environment staging
 ! grep -q 'install.sh' "$TEST_ROOT/ssh-calls"
-grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls"
+grep -Eq '^compute instances stop ' "$TEST_ROOT/gcloud-calls" || { echo "FAIL grep assertion" >&2; FAILS=$((FAILS + 1)); }
 ! grep -q '^release ' "$TEST_ROOT/guard-calls"
 [ "$(cat "$TEST_ROOT/guard-verify-count")" = 5 ]
 
@@ -496,7 +528,7 @@ printf 'DEPLOY\n' | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" \
   FAKE_VM_STATUS=TERMINATED FAKE_GUARD_RELEASE=1 "$SCRIPT" --sha "$FULL_SHA" --environment staging \
   >"$TEST_ROOT/release-fail.out" 2>&1 && { cat "$TEST_ROOT/release-fail.out"; exit 1; }
-grep -Fq "reservation release unconfirmed" "$TEST_ROOT/release-fail.out"
+grep -Fq "reservation release unconfirmed" "$TEST_ROOT/release-fail.out" || { echo "FAIL grep assertion at line 514" >&2; FAILS=$((FAILS + 1)); }
 python3 - "$TEST_ROOT/events" <<'PYORDER'
 import sys
 from pathlib import Path
@@ -510,49 +542,50 @@ echo "ok reservation guard: acquire failure, mid-run ownership loss, release fai
 
 
 
-grep -Fq "deploy-cloud-shell-staging-main:" "$REPO_DIR/Makefile"
-grep -Fq 'git rev-parse origin/main' "$REPO_DIR/Makefile"
-grep -Fq -- '--environment staging' "$REPO_DIR/Makefile"
+grep -Fq "deploy-cloud-shell-staging-main:" "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 528" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq 'git rev-parse origin/main' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 529" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq -- '--environment staging' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 530" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok staging-main convenience target uses origin/main"
 
-grep -Fq "deploy-cloud-shell-production-main:" "$REPO_DIR/Makefile"
-grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile"
+grep -Fq "deploy-cloud-shell-production-main:" "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 534" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 535" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok production-main convenience target preserves confirmation"
 
 for _t in "deploy-staging:" "deploy-production:" "deploy-staging-dry-run:" "deploy-staging-preflight:" "drill:" "release-lease:" "help:"; do
   grep -Fq "$_t" "$REPO_DIR/Makefile" || { echo "missing one-line target: $_t" >&2; exit 1; }
 done
-grep -Fq 'git fetch origin main' "$REPO_DIR/Makefile"
-grep -Fq -- '--dry-run-only' "$REPO_DIR/Makefile"
-grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile"
+grep -Fq 'git fetch origin main' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 542" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq -- '--dry-run-only' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 543" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 544" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok one-line make aliases (deploy-staging/drill/release-lease/help) fetch origin/main"
 
-grep -Fq -- '--clear-termination-time' "$SCRIPT"
-grep -Fq -- '--clear-max-run-duration' "$SCRIPT"
+grep -Fq -- '--clear-termination-time' "$SCRIPT" || { echo "FAIL grep assertion at line 548" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq -- '--clear-max-run-duration' "$SCRIPT" || { echo "FAIL grep assertion at line 549" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok stopped staging VM clears stale termination schedules"
 
-grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence' "$REPO_DIR/Makefile"
+grep -Fq 'SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 553" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok evidence bucket default is configured"
 
-grep -Fq '/etc/tmpfiles.d/snap-deploy.conf' "$REPO_DIR/deploy/provision.sh"
-grep -Fq 'systemd-tmpfiles --create' "$REPO_DIR/deploy/provision.sh"
+grep -Fq '/etc/tmpfiles.d/snap-deploy.conf' "$REPO_DIR/deploy/provision.sh" || { echo "FAIL grep assertion at line 557" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq 'systemd-tmpfiles --create' "$REPO_DIR/deploy/provision.sh" || { echo "FAIL grep assertion at line 558" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok provisioner recreates the install lock dir on every boot via tmpfiles"
 
-grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile"
+grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 562" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok Makefile forwards PREFLIGHT_ONLY to the wrapper"
 
-grep -Fq 'GCP_PROJECT ?= portfolio-manager-485109' "$REPO_DIR/Makefile"
-grep -Fq 'GCP_ZONE ?= us-central1-a' "$REPO_DIR/Makefile"
-grep -Fq 'STAGING_INSTANCE ?= titan-compiler-vm' "$REPO_DIR/Makefile"
-grep -Fq 'PRODUCTION_INSTANCE ?= portfolio-manager-rust' "$REPO_DIR/Makefile"
+grep -Fq 'GCP_PROJECT ?= portfolio-manager-485109' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 566" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq 'GCP_ZONE ?= us-central1-a' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 567" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq 'STAGING_INSTANCE ?= titan-compiler-vm' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 568" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq 'PRODUCTION_INSTANCE ?= portfolio-manager-rust' "$REPO_DIR/Makefile" || { echo "FAIL grep assertion at line 569" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
 echo "ok GCP deployment defaults are configured"
 
-echo "cloud-shell-deploy tests: $PASS passed, 0 failed"
+echo "cloud-shell-deploy tests: $PASS passed, $FAILS failed"
+[ "$FAILS" -eq 0 ]
