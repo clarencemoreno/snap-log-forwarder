@@ -76,8 +76,8 @@ bootstrap:
 # `bash -n` parses only its first file argument, so lint each script separately.
 deploy-lint: bootstrap
 	@for f in deploy/deploy.sh deploy/install.sh deploy/make-build-manifest.sh deploy/provision.sh deploy/setup-cloud-shell.sh deploy/cloud-shell-deploy.sh deploy/phase2-rerun.sh deploy/drill-health-failure.sh deploy/release-staging-lease.sh deploy/tests/run_tests.sh deploy/tests/integration.sh deploy/tests/test_cloud_shell_deploy.sh deploy/tests/test_drill_health_failure.sh deploy/tests/test_release_staging_lease.sh; do \
-		bash -n "$$f" || exit 1; \
-		shellcheck -S warning -x "$$f" || exit 1; \
+		bash -n "$$f" || { echo "deploy-lint: FAIL bash -n $$f (syntax error; see output above) — fix the syntax, then re-run make deploy-lint" >&2; exit 1; }; \
+		shellcheck -S warning -x "$$f" || { echo "deploy-lint: FAIL shellcheck $$f (see findings above) — fix the warning, then re-run make deploy-lint" >&2; exit 1; }; \
 	done
 	@echo "deploy-lint: OK"
 
@@ -144,7 +144,7 @@ deploy-staging-preflight:
 # gcloud account (explicit exports still win). Confirm DEPLOY promptly
 # in step 6.
 drill-health-failure-staging:
-	@deploy/drill-health-failure.sh
+	@deploy/drill-health-failure.sh || { rc=$$?; echo "make drill: FAILED (exit $$rc) — cause is in the drill output above / evidence/phase2-rerun/*/drill.log; fix the cause, then re-run 'make drill'" >&2; exit $$rc; }
 
 drill: drill-health-failure-staging
 

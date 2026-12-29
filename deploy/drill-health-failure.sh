@@ -51,7 +51,14 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG_FILE"; }
 # File-only variant: remote_assert's stdout is captured by callers
 # (e.g. config.json), so readiness diagnostics must not tee there.
 log_file() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG_FILE"; }
-die() { log "drill: $*"; exit 2; }
+STAGE="preconditions"
+die() { # die <cause> [next-fix] — verbose: cause, stage, evidence, next fix
+  log "drill: ERROR stage=$STAGE cause: $1"
+  log "drill: evidence: $EVIDENCE_DIR (log: $LOG_FILE)"
+  if [ $# -ge 2 ]; then log "drill: next fix: $2"; fi
+  log "drill: next fix (default): inspect $LOG_FILE, fix the cause above, then re-run 'make drill' (no VM state was changed before step 2)"
+  exit 2
+}
 
 verify_lease() { # verify_lease <context>
   python3 "$COMPILER_VM_RESERVATION_HELPER" verify --app snap \
@@ -350,6 +357,7 @@ remote_assert() {
 }
 
 # --- Step 1: preconditions -------------------------------------------------
+STAGE="1/7 preconditions"
 log "[1/7] Preconditions"
 # Defaults so `make drill-health-failure-staging` is one command after
 # `git pull`: explicit exports still win. When unset, try the Cloud
@@ -357,13 +365,13 @@ log "[1/7] Preconditions"
 # listed if neither is readable.
 if [ -n "${SNAP_SSH_KEY_FILE:-}" ]; then
   [ -r "$SNAP_SSH_KEY_FILE" ] \
-    || die "SNAP_SSH_KEY_FILE=$SNAP_SSH_KEY_FILE is not readable"
+    || die "SNAP_SSH_KEY_FILE=$SNAP_SSH_KEY_FILE is not readable (missing/unreadable pre-authorized key)" "export SNAP_SSH_KEY_FILE=/path/to/readable/key (e.g. \$HOME/.ssh/google_compute_engine), then re-run make drill"
 else
   for _key in "$HOME/.ssh/google_compute_engine" "$HOME/.ssh/id_ed25519"; do
     if [ -r "$_key" ]; then SNAP_SSH_KEY_FILE="$_key"; break; fi
   done
   [ -n "${SNAP_SSH_KEY_FILE:-}" ] \
-    || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (set SNAP_SSH_KEY_FILE)"
+    || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (missing env: SNAP_SSH_KEY_FILE)" "export SNAP_SSH_KEY_FILE=/path/to/readable/key, then re-run make drill"
 fi
 if [ -z "${SNAP_SSH_USER:-}" ]; then
   # Prefer the ACTIVE credentialed account; fall back to the configured
@@ -375,17 +383,17 @@ if [ -z "${SNAP_SSH_USER:-}" ]; then
     _account="$(gcloud config get-value account 2>/dev/null || true)"
   fi
   [ -n "$_account" ] && [ "$_account" != "(unset)" ] \
-    || die "SNAP_SSH_USER unset and no active gcloud account to derive it from"
+    || die "SNAP_SSH_USER unset and no active gcloud account to derive it from (missing env: SNAP_SSH_USER / active gcloud account)" "run \`gcloud auth login\` or export SNAP_SSH_USER=<os-login-user>, then re-run make drill"
   SNAP_SSH_USER="$(printf '%s' "$_account" | tr '@.' '__')"
   log "drill: SNAP_SSH_USER derived from account ($SNAP_SSH_USER)"
 fi
 export SNAP_SSH_KEY_FILE SNAP_SSH_USER
 [ "$GCP_PROJECT/$GCP_ZONE/$TARGET_INSTANCE" = "portfolio-manager-485109/us-central1-a/titan-compiler-vm" ] \
-  || die "drill only supports the canonical shared compiler VM"
+  || die "drill only supports the canonical shared compiler VM (GCP_PROJECT=$GCP_PROJECT GCP_ZONE=$GCP_ZONE TARGET_INSTANCE=$TARGET_INSTANCE)" "unset GCP_PROJECT/GCP_ZONE overrides (defaults portfolio-manager-485109/us-central1-a/titan-compiler-vm), then re-run make drill"
 git diff --quiet && git diff --cached --quiet \
-  || die "working tree is not clean"
+  || die "working tree is not clean (uncommitted changes would make the drill SHA ambiguous)" "commit or stash changes, then re-run make drill"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
-  || die "HEAD is not origin/main; pull first"
+  || die "HEAD is not origin/main (drill deploys only merged main)" "git fetch origin && git checkout main && git pull, then re-run make drill"
 if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
   for _candidate in \
     "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
@@ -394,14 +402,16 @@ if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
     [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
   done
 fi
-[ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
-  || die "COMPILER_VM_RESERVATION_HELPER not found; clone Titan-Infra first"
+if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ] || [ ! -f "$COMPILER_VM_RESERVATION_HELPER" ]; then
+  die "COMPILER_VM_RESERVATION_HELPER not found (missing env: COMPILER_VM_RESERVATION_HELPER; searched \$HOME/titan-infra, \$HOME/code/titan-infra, \$HOME/projects/titan-infra for scripts/compiler_vm_reservation.py; value='${COMPILER_VM_RESERVATION_HELPER:-<unset>}')" "clone Titan-Infra (e.g. \$HOME/code/titan-infra) or export COMPILER_VM_RESERVATION_HELPER=/path/to/Titan-Infra/scripts/compiler_vm_reservation.py, then re-run make drill"
+fi
 VM_STATUS="$(gcloud compute instances describe "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"
-[ "$VM_STATUS" = "TERMINATED" ] || die "staging VM is $VM_STATUS, expected TERMINATED"
+[ "$VM_STATUS" = "TERMINATED" ] || die "staging VM is '$VM_STATUS', expected TERMINATED (drill refuses to take over a running VM)" "stop titan-compiler-vm via gcloud (or wait for its auto-stop), confirm TERMINATED, then re-run make drill"
 log "[OK] preconditions: clean main, VM TERMINATED, helper=$COMPILER_VM_RESERVATION_HELPER"
 
 # --- Step 2: acquire reservation -------------------------------------------
+STAGE="2/7 acquire reservation"
 log "[2/7] Acquiring reservation (--app snap)"
 IDENTITY="$(python3 "$COMPILER_VM_RESERVATION_HELPER" acquire --app snap \
   --seconds "$STAGING_AUTO_STOP_SECS" 2>>"$LOG_FILE")" || die "reservation unavailable; no lifecycle mutation attempted"
