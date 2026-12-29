@@ -554,9 +554,11 @@ sudo_cmd() { # sudo_cmd <runas> <argv...>
   printf '%s' "$cmd"
 }
 probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
+  # Return 1 (not die) so callers can log the failing stage; callers
+  # that have no finer diagnosis die with the probe message.
   local runtime_cmd="$1" probe_cmd
   probe_cmd="$(printf '%s' "$runtime_cmd" | sed 's/^sudo -n -u /sudo -n -l -u /')"
-  remote_assert "$probe_cmd" >/dev/null || die "sudo probe denied for runtime argv: $runtime_cmd"
+  remote_assert "$probe_cmd" >/dev/null
 }
 
 # Read the env file once with privilege, remotely; parse as data
@@ -564,7 +566,7 @@ probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
 # emit JSON. Validate locally: plain absolute paths, no control
 # characters, staging project/log pinned.
 ENV_READ_CMD="$(sudo_cmd root /usr/bin/python3 - "$ENV_FILE")"
-probe_sudo_cmd "$ENV_READ_CMD"
+probe_sudo_cmd "$ENV_READ_CMD" || die "sudo probe denied for runtime argv: $ENV_READ_CMD"
 remote_assert "$ENV_READ_CMD <<'PYEOF'
 import json, sys
 seen = {}
@@ -634,9 +636,14 @@ process_digest() {
 # (rollback=restored + digest restored). Provisioning deliberately
 # leaves the unit unstarted, so on a fresh staging box there is no
 # process to prove — fail here with the remedy, not at the digest.
+# Probe first (same invariant as every other privileged use), and
+# query to a file so a remote_assert die() (tee to stdout) cannot
+# pollute the captured state value.
 PRE_STATE_CMD="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
-PRE_STATE="$(remote_assert "$PRE_STATE_CMD" 2>/dev/null || true)"
-[ "$PRE_STATE" = active ] || die "precondition: staging service is not running (ActiveState=${PRE_STATE:-<query failed>}); run the live staging deploy (2.6) first — the drill requires a prior running install to roll back to"
+probe_sudo_cmd "$PRE_STATE_CMD" || die "sudo probe denied for runtime argv: $PRE_STATE_CMD"
+remote_assert "$PRE_STATE_CMD" >"$EVIDENCE_DIR/pre-state.txt" 2>/dev/null || die "precondition: ActiveState query failed (see drill log); not a service-state result"
+PRE_STATE="$(cat "$EVIDENCE_DIR/pre-state.txt")"
+[ "$PRE_STATE" = active ] || die "precondition: staging service is not running (ActiveState=${PRE_STATE:-<empty>}); run the live staging deploy (2.6) first — the drill requires a prior running install to roll back to"
 PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed (see process-proof stage above)"
 log "pre-drill process digest=$PRE_DIGEST"
 
@@ -661,7 +668,7 @@ grep -q "install: health check failed for sha=$SHA" "$DRILL_LOG" \
   || die "no exact health-check failure evidence in this run's transcript"
 [ "$INSTALL_RESULT" = "INSTALL_RESULT rollback=restored" ] \
   || die "expected rollback=restored, got: ${INSTALL_RESULT:-<none>}"
-POST_DIGEST="$(process_digest)" || die "post-drill process proof failed"
+POST_DIGEST="$(process_digest)" || die "post-drill process proof failed (see process-proof stage above)"
 [ "$POST_DIGEST" = "$PRE_DIGEST" ] || die "running process digest not restored: pre=$PRE_DIGEST post=$POST_DIGEST"
 log "[OK] forced health failure rolled back; process digest restored ($POST_DIGEST)"
 
@@ -675,7 +682,7 @@ CANARY_ID="snap-drill-${RESERVATION_RUN_ID}-$(python3 -c 'import secrets; print(
 # line to be newline-terminated valid JSON, loop until the whole
 # canary is written, and record the end offset from that same fd.
 CANARY_CMD="$(sudo_cmd "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH" "$CANARY_ID")"
-probe_sudo_cmd "$CANARY_CMD"
+probe_sudo_cmd "$CANARY_CMD" || die "sudo probe denied for runtime argv: $CANARY_CMD"
 verify_lease "before canary append after sudo probe"
 remote_assert "$CANARY_CMD <<'PYEOF'
 import json, os, sys
