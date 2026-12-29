@@ -43,6 +43,24 @@ check_failure "SNAP_DEPLOY_EVIDENCE_BUCKET is required" \
   "live deployment requires durable evidence" \
   env SNAP_DEPLOY_EVIDENCE_BUCKET="" "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 
+# Key default: with SNAP_SSH_KEY_FILE unset and only
+# $HOME/.ssh/google_compute_engine present, key resolution must
+# succeed (the script then fails later, not on the key).
+mkdir -p "$TEST_ROOT/fakehome/.ssh"; touch "$TEST_ROOT/fakehome/.ssh/google_compute_engine"
+env -u SNAP_SSH_KEY_FILE HOME="$TEST_ROOT/fakehome" "$SCRIPT" --sha "$FULL_SHA" --environment staging --dry-run-only >"$TEST_ROOT/key-default.out" 2>&1 || true
+if grep -Fq "no readable pre-authorized SSH key" "$TEST_ROOT/key-default.out"; then
+  echo "FAIL key default: google_compute_engine-only HOME rejected" >&2; FAILS=$((FAILS + 1))
+else
+  PASS=$((PASS + 1)); echo "ok key default falls back to google_compute_engine"
+fi
+# Neither key present: must fail with both paths listed.
+env -u SNAP_SSH_KEY_FILE HOME="$TEST_ROOT/emptyhome" "$SCRIPT" --sha "$FULL_SHA" --environment staging --dry-run-only >"$TEST_ROOT/key-none.out" 2>&1 || true
+if grep -Fq "no readable pre-authorized SSH key" "$TEST_ROOT/key-none.out" && grep -Fq 'google_compute_engine' "$TEST_ROOT/key-none.out" && grep -Fq 'id_ed25519' "$TEST_ROOT/key-none.out"; then
+  PASS=$((PASS + 1)); echo "ok missing key error lists both candidate paths"
+else
+  echo "FAIL missing key error does not list both paths" >&2; cat "$TEST_ROOT/key-none.out" >&2; FAILS=$((FAILS + 1))
+fi
+
 STUB="$TEST_ROOT/bin"
 mkdir -p "$STUB"
 cat >"$STUB/uname" <<'EOF'
