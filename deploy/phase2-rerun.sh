@@ -50,8 +50,11 @@ require_ssh_user() {
     # default for the wrapper's preflight/dry-run; export SNAP_SSH_USER
     # to override. `gcloud compute ssh` itself does not need it.
     local account
-    account="$(gcloud config get-value account 2>/dev/null || true)"
-    if [ -n "$account" ]; then
+    account="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null || true)"
+    if [ -z "$account" ] || [ "$account" = "(unset)" ]; then
+      account="$(gcloud config get-value account 2>/dev/null || true)"
+    fi
+    if [ -n "$account" ] && [ "$account" != "(unset)" ]; then
       export SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
       echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
     fi

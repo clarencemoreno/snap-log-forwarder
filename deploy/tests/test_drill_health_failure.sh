@@ -54,6 +54,7 @@ case "$*" in
     else
       python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["status"]="DONE"; json.dump(d,open(p,"w")); print(json.dumps(d))' "$WORK/start-op.json"
     fi ;;
+  *"auth list"*) [ "${STUB_AUTH_LIST_EMPTY:-}" = 1 ] || echo "clydemoreno@gmail.com" ;;
   *"config get-value account"*) echo "clydemoreno@gmail.com" ;;
   *"instances describe"*) if [ -f "$WORK/delayed-start" ] && [ ! -f "$WORK/delayed-seen" ]; then touch "$WORK/delayed-seen"; echo TERMINATED; elif [ -f "$WORK/delayed-start" ]; then echo RUNNING >"$WORK/vm-status"; echo RUNNING; elif [ -f "$WORK/vm-status" ]; then cat "$WORK/vm-status"; else echo "${STUB_VM_STATUS:-TERMINATED}"; fi ;;
   *"instances start"*)
@@ -387,6 +388,14 @@ unset SNAP_SSH_KEY_FILE SNAP_SSH_USER
 out="$(HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && grep -q 'SNAP_SSH_USER derived from account (clydemoreno_gmail_com)' "$WORK"/evidence/2.8-drill.*/drill.log \
   && ok "SNAP_SSH defaults (no exports)" || { bad "SNAP_SSH defaults (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# Config fallback: empty `gcloud auth list`, configured account present.
+setup
+mkdir -p "$WORK/fakehome/.ssh"; touch "$WORK/fakehome/.ssh/google_compute_engine"
+unset SNAP_SSH_KEY_FILE SNAP_SSH_USER
+out="$(STUB_AUTH_LIST_EMPTY=1 HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && grep -q 'SNAP_SSH_USER derived from account (clydemoreno_gmail_com)' "$WORK"/evidence/2.8-drill.*/drill.log \
+  && ok "SNAP_SSH_USER falls back to config account when auth list empty" || { bad "config-account fallback (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
 # Key fallback: only $HOME/.ssh/id_ed25519 present.
 setup
