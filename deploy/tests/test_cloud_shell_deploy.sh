@@ -521,6 +521,15 @@ grep -Fq -- '--environment production --confirm-production' "$REPO_DIR/Makefile"
 PASS=$((PASS + 1))
 echo "ok production-main convenience target preserves confirmation"
 
+for _t in "deploy-staging:" "deploy-production:" "deploy-staging-dry-run:" "deploy-staging-preflight:" "drill:" "release-lease:" "help:"; do
+  grep -Fq "$_t" "$REPO_DIR/Makefile" || { echo "missing one-line target: $_t" >&2; exit 1; }
+done
+grep -Fq 'git fetch origin main' "$REPO_DIR/Makefile"
+grep -Fq -- '--dry-run-only' "$REPO_DIR/Makefile"
+grep -Fq -- '--preflight-only' "$REPO_DIR/Makefile"
+PASS=$((PASS + 1))
+echo "ok one-line make aliases (deploy-staging/drill/release-lease/help) fetch origin/main"
+
 grep -Fq -- '--clear-termination-time' "$SCRIPT"
 grep -Fq -- '--clear-max-run-duration' "$SCRIPT"
 PASS=$((PASS + 1))

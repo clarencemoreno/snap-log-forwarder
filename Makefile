@@ -1,4 +1,18 @@
-.PHONY: check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main drill-health-failure-staging release-staging-lease run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
+.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
+
+# One-line operator commands (Cloud Shell). Defaults live here / in the
+# scripts: project, zone, instances, evidence bucket, reservation-helper
+# auto-detection, SSH key/user derivation. No exports needed for the
+# common paths; override only when deliberately changing a default.
+help:
+	@echo "make deploy-staging            # deploy origin/main to staging (live)"
+	@echo "make deploy-staging-dry-run    # staging dry-run of origin/main"
+	@echo "make deploy-staging-preflight  # staging preflight of origin/main"
+	@echo "make deploy-production         # deploy origin/main to production (confirm DEPLOY)"
+	@echo "make drill                     # 2.8 forced health-failure drill (staging)"
+	@echo "make release-lease             # release retained staging reservation"
+	@echo "make phase2-all                # Phase 2 evidence re-run sequence"
+	@echo "make deploy-lint               # lint deploy scripts"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -102,11 +116,24 @@ deploy-cloud-shell:
 		$(if $(filter 1,$(PREFLIGHT_ONLY)),--preflight-only)
 
 # Deploy origin/main to the staging VM without requiring SHA or ENVIRONMENT
-# arguments. Requires SNAP_DEPLOY_EVIDENCE_BUCKET for the live deploy.
+# arguments. Fetches first so origin/main is current. Requires
+# SNAP_DEPLOY_EVIDENCE_BUCKET for the live deploy (default exported above).
 deploy-cloud-shell-staging-main:
-	@SHA="$$(git rev-parse origin/main)" && \
+	@git fetch origin main && SHA="$$(git rev-parse origin/main)" && \
 		deploy/setup-cloud-shell.sh && \
 		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment staging
+
+deploy-staging: deploy-cloud-shell-staging-main
+
+deploy-staging-dry-run:
+	@git fetch origin main && SHA="$$(git rev-parse origin/main)" && \
+		deploy/setup-cloud-shell.sh && \
+		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment staging --dry-run-only
+
+deploy-staging-preflight:
+	@git fetch origin main && SHA="$$(git rev-parse origin/main)" && \
+		deploy/setup-cloud-shell.sh && \
+		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment staging --preflight-only
 
 # 2.8 forced health-failure drill (staging only, one-off acceptance).
 # Orchestrates acquire -> direct deploy.sh with HEALTH_CHECK_CMD='false'
@@ -119,6 +146,8 @@ deploy-cloud-shell-staging-main:
 drill-health-failure-staging:
 	@deploy/drill-health-failure.sh
 
+drill: drill-health-failure-staging
+
 # Release a retained staging reservation lease, fail-closed: verify
 # exact identity, confirm VM TERMINATED, clear scheduling, verify
 # clear, release exact run-id/generation, confirm absent. No
@@ -127,12 +156,16 @@ drill-health-failure-staging:
 release-staging-lease:
 	@deploy/release-staging-lease.sh
 
+release-lease: release-staging-lease
+
 # Deploy origin/main to the production VM. The wrapper still requires an
 # evidence bucket and the interactive DEPLOY confirmation.
 deploy-cloud-shell-production-main:
-	@SHA="$$(git rev-parse origin/main)" && \
+	@git fetch origin main && SHA="$$(git rev-parse origin/main)" && \
 		deploy/setup-cloud-shell.sh && \
 		deploy/cloud-shell-deploy.sh --sha "$$SHA" --environment production --confirm-production
+
+deploy-production: deploy-cloud-shell-production-main
 
 # Unit tests only (library and binary test modules).
 test-unit:
