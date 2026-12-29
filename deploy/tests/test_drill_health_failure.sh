@@ -102,9 +102,9 @@ case "$cmd" in
   "sudo -n -u root -- /usr/bin/systemctl show -p ActiveState --value "*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_ACTIVE_QUERY_FAIL:-}" = 1 ] && exit 1; [ "${STUB_INACTIVE:-}" = 1 ] && echo inactive || echo active ;;
   "sudo -n -u root -- /usr/bin/systemctl is-enabled "*)
-    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_DISABLED:-}" = 1 ] && echo disabled || echo enabled ;;
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_ENABLED_QUERY_FAIL:-}" = 1 ] && exit 1; [ "${STUB_DISABLED:-}" = 1 ] && echo disabled || echo enabled ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p MainPID --value "*)
-    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo 123 ;;
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo "${STUB_MAINPID:-123}" ;;
   "sudo -n -u root -- /usr/bin/sha256sum /proc/"*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"
     [ "$STUB_HASH_DENY" = 1 ] && exit 1
@@ -198,10 +198,16 @@ done <"$WORK/sudo-runs.log"
 [ "$sudo_match" -eq 1 ] && grep -Fq '/usr/bin/sha256sum /proc/123/exe' "$WORK/sudo-probes.log" \
   && ok "sudo probes match runtime argv including live MainPID" || bad "sudo probes match runtime argv"
 
-# Evidence creation failure
+# Evidence creation failure (chmod 500 is bypassed by root, so also
+# block with a regular file as EVIDENCE_BASE — fails for any uid).
 setup; mkdir -p "$WORK/evidence"; chmod 500 "$WORK/evidence"
-out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
-[ "$rc" -ne 0 ] && ok "evidence creation failure" || bad "evidence creation failure"
+if [ "$(id -u)" -ne 0 ]; then
+  out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] && ok "evidence creation failure (chmod 500)" || bad "evidence creation failure (chmod 500)"
+fi
+setup; touch "$WORK/evidence-file"
+out="$(EVIDENCE_BASE="$WORK/evidence-file" bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && ok "evidence creation failure (file-blocked, root-proof)" || bad "evidence creation failure (file-blocked)"
 
 # Duplicate env key
 setup; printf '%s\n' 'SOURCE_PATHS=x' 'SOURCE_PATHS=y' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=portfolio-manager-485109' 'GCL_LOG_NAME=snap-log-forwarder-staging' >"$WORK/state/env"
@@ -456,6 +462,20 @@ unset SNAP_SSH_KEY_FILE SNAP_SSH_USER
 out="$(HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" \
   && ok "SSH key fallback to id_ed25519" || { bad "SSH key fallback (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+
+# MainPID=0: process proof fails before injection/canary, no deploy phase.
+setup
+out="$(STUB_MAINPID=0 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'pre-drill process proof failed' \
+  && ! printf '%s' "$out" | grep -q '\[4/7\]' && ! printf '%s' "$out" | grep -q '\[5/7\]' \
+  && ok "MainPID=0 blocks before injection/canary" || bad "MainPID=0 (rc=$rc)"
+
+# is-enabled query failure: distinct from disabled, blocks before injection.
+setup
+out="$(STUB_ENABLED_QUERY_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'precondition: is-enabled query failed' \
+  && ! printf '%s' "$out" | grep -q '\[4/7\]' && ! printf '%s' "$out" | grep -q '\[5/7\]' \
+  && ok "is-enabled query failure blocks before injection/canary" || bad "is-enabled query failure (rc=$rc)"
 
 echo "drill tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
