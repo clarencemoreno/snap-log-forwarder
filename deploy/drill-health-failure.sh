@@ -613,24 +613,31 @@ log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH projec
 process_digest() {
   local active_cmd pid_cmd state pid hash_cmd digest
   active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
-  probe_sudo_cmd "$active_cmd" || return 1
-  state="$(remote_assert "$active_cmd")" || return 1
-  [ "$state" = active ] || return 1
+  probe_sudo_cmd "$active_cmd" || { log_file "drill: process proof: ActiveState sudo probe denied"; return 1; }
+  state="$(remote_assert "$active_cmd")" || { log_file "drill: process proof: ActiveState query failed"; return 1; }
+  [ "$state" = active ] || { log_file "drill: process proof: ActiveState=$state (expected active)"; return 1; }
 
   pid_cmd="$(sudo_cmd root /usr/bin/systemctl show -p MainPID --value "$SERVICE_NAME")"
-  probe_sudo_cmd "$pid_cmd" || return 1
-  pid="$(remote_assert "$pid_cmd")" || return 1
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$pid" -gt 0 ] || return 1
+  probe_sudo_cmd "$pid_cmd" || { log_file "drill: process proof: MainPID sudo probe denied"; return 1; }
+  pid="$(remote_assert "$pid_cmd")" || { log_file "drill: process proof: MainPID query failed"; return 1; }
+  case "$pid" in ''|*[!0-9]*) log_file "drill: process proof: MainPID not numeric: '$pid'"; return 1 ;; esac
+  [ "$pid" -gt 0 ] || { log_file "drill: process proof: MainPID not positive: $pid"; return 1; }
 
   hash_cmd="$(sudo_cmd root /usr/bin/sha256sum "/proc/$pid/exe")"
-  probe_sudo_cmd "$hash_cmd" || return 1
-  digest="$(remote_assert "$hash_cmd")" || return 1
-  [[ "$digest" =~ ^([0-9a-f]{64})[[:space:]]+(/proc/[0-9]+/exe)$ ]] || return 1
-  [ "${BASH_REMATCH[2]}" = "/proc/$pid/exe" ] || return 1
+  probe_sudo_cmd "$hash_cmd" || { log_file "drill: process proof: /proc/$pid/exe hash sudo probe denied"; return 1; }
+  digest="$(remote_assert "$hash_cmd")" || { log_file "drill: process proof: /proc/$pid/exe hash query failed"; return 1; }
+  [[ "$digest" =~ ^([0-9a-f]{64})[[:space:]]+(/proc/[0-9]+/exe)$ ]] || { log_file "drill: process proof: malformed hash output: '$digest'"; return 1; }
+  [ "${BASH_REMATCH[2]}" = "/proc/$pid/exe" ] || { log_file "drill: process proof: hash path ${BASH_REMATCH[2]} != /proc/$pid/exe"; return 1; }
   printf '%s' "${BASH_REMATCH[1]}"
 }
-PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed"
+# Precondition: the drill proves rollback of a *prior* running install
+# (rollback=restored + digest restored). Provisioning deliberately
+# leaves the unit unstarted, so on a fresh staging box there is no
+# process to prove — fail here with the remedy, not at the digest.
+PRE_STATE_CMD="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
+PRE_STATE="$(remote_assert "$PRE_STATE_CMD" 2>/dev/null || true)"
+[ "$PRE_STATE" = active ] || die "precondition: staging service is not running (ActiveState=${PRE_STATE:-<query failed>}); run the live staging deploy (2.6) first — the drill requires a prior running install to roll back to"
+PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed (see process-proof stage above)"
 log "pre-drill process digest=$PRE_DIGEST"
 
 # --- Step 4: forced health-failure drill -----------------------------------

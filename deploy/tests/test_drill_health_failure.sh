@@ -100,7 +100,7 @@ case "$cmd" in
     echo "$cmd"
     exit 0 ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p ActiveState --value "*)
-    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo active ;;
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_INACTIVE:-}" = 1 ] && echo inactive || echo active ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p MainPID --value "*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo 123 ;;
   "sudo -n -u root -- /usr/bin/sha256sum /proc/"*)
@@ -237,6 +237,10 @@ expect_fail "duplicate unit EnvironmentFile" "cannot parse unit" STUB_UNIT_DUP=1
 # Missing unit User
 setup
 expect_fail "missing unit User" "cannot parse unit" STUB_UNIT_NO_USER=1
+
+# No prior running install: precondition names the remedy (2.6 first)
+setup
+expect_fail "inactive service precondition" "precondition: staging service is not running" STUB_INACTIVE=1
 
 # Invalid process digest
 setup
