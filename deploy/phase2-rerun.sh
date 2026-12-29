@@ -55,7 +55,8 @@ require_ssh_user() {
       account="$(gcloud config get-value account 2>/dev/null || true)"
     fi
     if [ -n "$account" ] && [ "$account" != "(unset)" ]; then
-      export SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
+      SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
+      export SNAP_SSH_USER
       echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
     fi
   fi
@@ -184,7 +185,31 @@ cmd_stop() {
   rm -f "$EVIDENCE_DIR/.reservation-identity"
 }
 
+# 2.9 cold-stop/start acceptance: reserve -> start -> lock -> preflight
+# -> stop (stop verifies TERMINATED and releases the reservation).
+# No provision/baseline/dry-run: the VM is already provisioned, and the
+# point is that a cold start recreates /run/lock/snap-deploy via
+# tmpfiles and strict preflight still passes. PHASE2_SHA defaults to
+# origin/main when unset (preflight only; no deploy).
+cmd_lock() {
+  remote 2.9-lock.txt '
+    [ -d /run/lock/snap-deploy ] || { echo "FAIL: /run/lock/snap-deploy missing after cold start"; exit 1; }
+    stat -c "%a %U:%G %n" /run/lock/snap-deploy
+    sudo -n cat /etc/tmpfiles.d/snap-deploy.conf
+  '
+}
+
+cmd_cold_start() {
+  if [ -z "${PHASE2_SHA:-}" ]; then
+    PHASE2_SHA="$(git rev-parse origin/main 2>/dev/null || true)"
+    [ -n "$PHASE2_SHA" ] || die "PHASE2_SHA unset and origin/main unavailable; fetch origin first"
+    export PHASE2_SHA
+  fi
+  cmd_acquire; cmd_start; cmd_lock; cmd_preflight; cmd_stop
+}
+
 case "${1:-}" in
+  cold-start) cmd_cold_start ;;
   acquire)   cmd_acquire ;;
   start)     cmd_start ;;
   baseline)  cmd_baseline ;;
@@ -196,5 +221,5 @@ case "${1:-}" in
   all)
     cmd_acquire; cmd_start; cmd_baseline; cmd_provision; cmd_verify
     cmd_preflight; cmd_dryrun; cmd_stop ;;
-  *) die "usage: $0 {acquire|start|baseline|provision|verify|preflight|dryrun|stop|all}" ;;
+  *) die "usage: $0 {acquire|start|baseline|provision|verify|preflight|dryrun|stop|all|cold-start}" ;;
 esac
