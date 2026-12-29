@@ -100,7 +100,9 @@ case "$cmd" in
     echo "$cmd"
     exit 0 ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p ActiveState --value "*)
-    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_INACTIVE:-}" = 1 ] && echo inactive || echo active ;;
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_ACTIVE_QUERY_FAIL:-}" = 1 ] && exit 1; [ "${STUB_INACTIVE:-}" = 1 ] && echo inactive || echo active ;;
+  "sudo -n -u root -- /usr/bin/systemctl is-enabled "*)
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_DISABLED:-}" = 1 ] && echo disabled || echo enabled ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p MainPID --value "*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo 123 ;;
   "sudo -n -u root -- /usr/bin/sha256sum /proc/"*)
@@ -108,6 +110,10 @@ case "$cmd" in
     [ "$STUB_HASH_DENY" = 1 ] && exit 1
     target="${cmd##*sha256sum }"
     echo "$STUB_DIGEST  $target" ;;
+  "sudo -n -u root -- /usr/bin/sha256sum /opt/"*)
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"
+    target="${cmd##*sha256sum }"
+    echo "${STUB_LIVE_DIGEST:-$STUB_DIGEST}  $target" ;;
   "sudo -n -u root -- /usr/bin/python3 - "*)
     runtime="$(printf '%s\n' "$cmd" | sed -n '1s/ <<.*//p')"
     printf '%s\n' "$runtime" >>"$WORK/sudo-runs.log"
@@ -245,6 +251,23 @@ expect_fail "inactive service precondition" "precondition: staging service is no
 # Invalid process digest
 setup
 expect_fail "invalid digest" "pre-drill process proof failed" STUB_DIGEST=not-a-hash
+
+# ActiveState query failure is distinct from inactive (remedy differs)
+setup
+expect_fail "ActiveState query failure" "precondition: ActiveState query failed" STUB_ACTIVE_QUERY_FAIL=1
+
+# Started but not enabled: would not survive VM stop/start
+setup
+expect_fail "not enabled precondition" "precondition: staging service is not enabled" STUB_DISABLED=1
+
+# Running process does not match recorded 2.6 artifact (live binary)
+setup
+expect_fail "baseline digest mismatch" "precondition: running process digest" STUB_LIVE_DIGEST=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+
+# Digest with shell metacharacters is data, never executed
+setup
+out="$(env STUB_DIGEST='$(touch '"$WORK"'/pwned)' bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$WORK/pwned" ] && ok "digest injection not executed" || bad "digest injection (rc=$rc)"
 
 # Checkpoint file_id mismatch (no entry for the canary's file)
 setup

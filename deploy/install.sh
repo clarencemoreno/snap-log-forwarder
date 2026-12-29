@@ -316,5 +316,10 @@ for _ in $(seq 1 "$HEALTH_CHECK_SECS"); do
 done
 [ "$HEALTHY" = 1 ] || abort "health check failed for sha=$SHA"
 
+# Only a healthy, started install may be enabled: enabling a failed
+# deploy would auto-start it on next boot. Verify the enable took.
+${REMOTE_SUDO} systemctl enable "$SERVICE_NAME" || abort "systemctl enable failed for sha=$SHA"
+[ "$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" = enabled ] || abort "systemctl is-enabled did not report enabled for sha=$SHA"
+
 result none
 echo "install: OK sha=$SHA binary=$LIVE previous=$PREV"

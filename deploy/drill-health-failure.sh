@@ -612,12 +612,17 @@ log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH projec
 # Process proof: ActiveState + numeric MainPID + digest of /proc/<pid>/exe.
 # Capture sha256sum success directly (pipefail); validate exactly 64
 # hex characters before comparing pre/post digests.
-process_digest() {
-  local active_cmd pid_cmd state pid hash_cmd digest
-  active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
-  probe_sudo_cmd "$active_cmd" || { log_file "drill: process proof: ActiveState sudo probe denied"; return 1; }
-  state="$(remote_assert "$active_cmd")" || { log_file "drill: process proof: ActiveState query failed"; return 1; }
-  [ "$state" = active ] || { log_file "drill: process proof: ActiveState=$state (expected active)"; return 1; }
+process_digest() { # process_digest [pre-queried ActiveState]
+  local pid_cmd state pid hash_cmd digest
+  if [ $# -ge 1 ]; then
+    state="$1"  # precondition already probed+queried it; do not re-query
+  else
+    local active_cmd
+    active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
+    probe_sudo_cmd "$active_cmd" || { log_file "drill: process proof: ActiveState sudo probe denied"; return 1; }
+    state="$(remote_assert "$active_cmd")" || { log_file "drill: process proof: ActiveState query failed"; return 1; }
+    [ "$state" = active ] || { log_file "drill: process proof: ActiveState=$state (expected active)"; return 1; }
+  fi
 
   pid_cmd="$(sudo_cmd root /usr/bin/systemctl show -p MainPID --value "$SERVICE_NAME")"
   probe_sudo_cmd "$pid_cmd" || { log_file "drill: process proof: MainPID sudo probe denied"; return 1; }
@@ -644,8 +649,23 @@ probe_sudo_cmd "$PRE_STATE_CMD" || die "sudo probe denied for runtime argv: $PRE
 remote_assert "$PRE_STATE_CMD" >"$EVIDENCE_DIR/pre-state.txt" 2>/dev/null || die "precondition: ActiveState query failed (see drill log); not a service-state result"
 PRE_STATE="$(cat "$EVIDENCE_DIR/pre-state.txt")"
 [ "$PRE_STATE" = active ] || die "precondition: staging service is not running (ActiveState=${PRE_STATE:-<empty>}); run the live staging deploy (2.6) first — the drill requires a prior running install to roll back to"
-PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed (see process-proof stage above)"
-log "pre-drill process digest=$PRE_DIGEST"
+# Boot persistence: a 2.6 install that was only started (not enabled)
+# would not survive the VM stop/start this drill performs.
+ENABLED_CMD="$(sudo_cmd root /usr/bin/systemctl is-enabled "$SERVICE_NAME")"
+probe_sudo_cmd "$ENABLED_CMD" || die "precondition: is-enabled sudo probe denied for runtime argv: $ENABLED_CMD"
+remote_assert "$ENABLED_CMD" >"$EVIDENCE_DIR/pre-enabled.txt" 2>/dev/null || die "precondition: is-enabled query failed (see drill log); not a service-state result"
+PRE_ENABLED="$(cat "$EVIDENCE_DIR/pre-enabled.txt")"
+[ "$PRE_ENABLED" = enabled ] || die "precondition: staging service is not enabled (is-enabled=${PRE_ENABLED:-<empty>}); re-run the live staging deploy (2.6) — a successful install enables and verifies the unit"
+PRE_DIGEST="$(process_digest "$PRE_STATE")" || die "pre-drill process proof failed (see process-proof stage above)"
+# Baseline must be the recorded 2.6 artifact: the running process must
+# match the installed binary file, not merely be some active process.
+LIVE_HASH_CMD="$(sudo_cmd root /usr/bin/sha256sum "$INSTALL_DIR/$BINARY_NAME")"
+probe_sudo_cmd "$LIVE_HASH_CMD" || die "precondition: live-binary hash sudo probe denied for runtime argv: $LIVE_HASH_CMD"
+remote_assert "$LIVE_HASH_CMD" >"$EVIDENCE_DIR/pre-live-hash.txt" 2>/dev/null || die "precondition: live-binary hash query failed (see drill log)"
+LIVE_DIGEST="$(awk '{print $1}' "$EVIDENCE_DIR/pre-live-hash.txt")"
+[[ "$LIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]] || die "precondition: malformed live-binary digest: '$LIVE_DIGEST'"
+[ "$PRE_DIGEST" = "$LIVE_DIGEST" ] || die "precondition: running process digest $PRE_DIGEST != recorded 2.6 artifact digest $LIVE_DIGEST; re-run the live staging deploy (2.6) first"
+log "pre-drill process digest=$PRE_DIGEST (matches recorded 2.6 artifact)"
 
 # --- Step 4: forced health-failure drill -----------------------------------
 log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false'"

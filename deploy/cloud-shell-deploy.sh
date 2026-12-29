@@ -627,6 +627,8 @@ REMOTE_RESULT="$(
   remote_run "
 set -eu
 STATE=\$(systemctl show -p ActiveState --value '$SERVICE_NAME')
+ENABLED=\$(systemctl is-enabled '$SERVICE_NAME' 2>/dev/null || echo disabled)
+[ "\$ENABLED" = enabled ]
 PID=\$(systemctl show -p MainPID --value '$SERVICE_NAME')
 [ \"\$STATE\" = active ]
 case \"\$PID\" in ''|0|*[!0-9]*) exit 31;; esac
@@ -637,12 +639,12 @@ CHECKPOINT_META=unavailable
 case \"\$CHECKPOINT_PATH\" in
   /*) CHECKPOINT_META=\$(stat -c '%s:%Y' \"\$CHECKPOINT_PATH\" 2>/dev/null || true);;
 esac
-printf '%s|%s|%s|%s\n' \"\$STATE\" \"\$PID\" \"\$SUM\" \"\$CHECKPOINT_META\"
+printf '%s|%s|%s|%s|%s\n' \"\$STATE\" \"\$ENABLED\" \"\$PID\" \"\$SUM\" \"\$CHECKPOINT_META\"
 "
 )" || die "runtime binary verification failed after deployment"
-IFS='|' read -r VERIFY_STATE VERIFY_PID VERIFY_SHA VERIFY_CHECKPOINT \
+IFS='|' read -r VERIFY_STATE VERIFY_ENABLED VERIFY_PID VERIFY_SHA VERIFY_CHECKPOINT \
   <<<"$REMOTE_RESULT"
-echo "[OK] Runtime verification: state=$VERIFY_STATE pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT (pre-deploy checkpoint=$PRE_DEPLOY_CHECKPOINT_META)"
+echo "[OK] Runtime verification: state=$VERIFY_STATE enabled=$VERIFY_ENABLED pid=$VERIFY_PID sha256=$VERIFY_SHA checkpoint=$VERIFY_CHECKPOINT (pre-deploy checkpoint=$PRE_DEPLOY_CHECKPOINT_META)"
 
 echo "[6/6] Generating a canary record and waiting for its Cloud Logging delivery..."
 # Bake the canary into verification: append a uniquely identified

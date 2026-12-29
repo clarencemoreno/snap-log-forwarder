@@ -102,6 +102,8 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   is-active) [ "$(cat "$STATE" 2>/dev/null)" = running ] && exit 0 || exit 3 ;;
+  is-enabled) echo enabled; exit 0 ;;
+  enable) exit 0 ;;
   stop)
     if [ -f "$FAKE_ROOT/refuse_stop" ]; then
       n=$(cat "$FAKE_ROOT/stop_count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_ROOT/stop_count"
