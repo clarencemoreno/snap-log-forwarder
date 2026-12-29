@@ -18,7 +18,8 @@ DRY_RUN_ONLY=0
 PREFLIGHT_ONLY=0
 
 die() {
-  echo "cloud-shell-deploy: $*" >&2
+  echo "cloud-shell-deploy: ERROR cause: $*" >&2
+  echo 'cloud-shell-deploy: next fix: inspect the cause above (missing env/arg or failed check), fix it, then re-run the same make target; evidence/log: '"${LOG_FILE:-<not yet created>}" >&2
   # Also write directly to the evidence log: the tee process substitution
   # is asynchronous and can drop the last lines on exit.
   if [ -n "${LOG_FILE:-}" ]; then

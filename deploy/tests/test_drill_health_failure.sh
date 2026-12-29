@@ -209,6 +209,15 @@ setup; touch "$WORK/evidence-file"
 out="$(EVIDENCE_BASE="$WORK/evidence-file" bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ok "evidence creation failure (file-blocked, root-proof)" || bad "evidence creation failure (file-blocked)"
 
+# Missing reservation helper: verbose cause + missing env + next fix
+setup
+out="$(env -u COMPILER_VM_RESERVATION_HELPER HOME="$WORK/no-home" bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "COMPILER_VM_RESERVATION_HELPER not found" \
+  && printf '%s' "$out" | grep -q "missing env: COMPILER_VM_RESERVATION_HELPER" \
+  && printf '%s' "$out" | grep -q "next fix" && printf '%s' "$out" | grep -q "evidence:" \
+  && ok "missing helper is verbose (cause/missing env/next fix/evidence)" \
+  || bad "missing helper is verbose (rc=$rc)"; printf '%s\n' "$out" | tail -5
+
 # Duplicate env key
 setup; printf '%s\n' 'SOURCE_PATHS=x' 'SOURCE_PATHS=y' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=portfolio-manager-485109' 'GCL_LOG_NAME=snap-log-forwarder-staging' >"$WORK/state/env"
 expect_fail "duplicate env key" "missing/duplicate/ambiguous" STUB_ENV="$WORK/state/env"
