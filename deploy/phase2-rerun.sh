@@ -8,8 +8,7 @@
 #
 # Required env (no defaults — user-specific):
 #   COMPILER_VM_RESERVATION_HELPER  reviewed Titan-Infra compiler_vm_reservation.py
-# SNAP_SSH_USER defaults to the OS Login username derived from the
-# gcloud account email (clydemoreno@gmail.com -> clydemoreno_gmail_com);
+# SNAP_SSH_USER defaults to the fixed constant clydemoreno_gmail_com;
 # export it only to override. SNAP_SSH_KEY_FILE defaults to
 # ~/.ssh/google_compute_engine for the wrapper's preflight/dry-run.
 # Defaults (override on the make command line):
@@ -44,21 +43,12 @@ require_helper() {
 }
 
 require_ssh_user() {
+  # Fixed default so bare `make cold-start` works with no env vars
+  # set; export SNAP_SSH_USER to override.
   if [ -z "${SNAP_SSH_USER:-}" ]; then
-    # Derive the VM OS Login username from the gcloud account email
-    # (clydemoreno@gmail.com -> clydemoreno_gmail_com). This is only a
-    # default for the wrapper's preflight/dry-run; export SNAP_SSH_USER
-    # to override. `gcloud compute ssh` itself does not need it.
-    local account
-    account="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null || true)"
-    if [ -z "$account" ] || [ "$account" = "(unset)" ]; then
-      account="$(gcloud config get-value account 2>/dev/null || true)"
-    fi
-    if [ -n "$account" ] && [ "$account" != "(unset)" ]; then
-      SNAP_SSH_USER="$(printf '%s' "$account" | tr '@.' '__')"
-      export SNAP_SSH_USER
-      echo "phase2-rerun: SNAP_SSH_USER unset; derived from account ($SNAP_SSH_USER)"
-    fi
+    SNAP_SSH_USER="clydemoreno_gmail_com"
+    export SNAP_SSH_USER
+    echo "phase2-rerun: SNAP_SSH_USER unset; using default ($SNAP_SSH_USER)"
   fi
 }
 

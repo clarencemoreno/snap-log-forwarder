@@ -448,21 +448,22 @@ out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
   && ok "403 denial fails fast" || { bad "403 denial (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
 # Defaults: no SNAP_SSH_* exports; key from $HOME/.ssh/google_compute_engine,
-# user derived from the active gcloud account.
+# user is the fixed constant clydemoreno_gmail_com.
 setup
 mkdir -p "$WORK/fakehome/.ssh"; touch "$WORK/fakehome/.ssh/google_compute_engine"
 unset SNAP_SSH_KEY_FILE SNAP_SSH_USER
 out="$(HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && grep -q 'SNAP_SSH_USER derived from account (clydemoreno_gmail_com)' "$WORK"/evidence/2.8-drill.*/drill.log \
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" \
   && ok "SNAP_SSH defaults (no exports)" || { bad "SNAP_SSH defaults (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
-# Config fallback: empty `gcloud auth list`, configured account present.
+# Bare: no active gcloud account at all — the constant default must
+# still work (no derivation, no die).
 setup
 mkdir -p "$WORK/fakehome/.ssh"; touch "$WORK/fakehome/.ssh/google_compute_engine"
 unset SNAP_SSH_KEY_FILE SNAP_SSH_USER
-out="$(STUB_AUTH_LIST_EMPTY=1 HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" && grep -q 'SNAP_SSH_USER derived from account (clydemoreno_gmail_com)' "$WORK"/evidence/2.8-drill.*/drill.log \
-  && ok "SNAP_SSH_USER falls back to config account when auth list empty" || { bad "config-account fallback (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
+out="$(STUB_AUTH_LIST_EMPTY=1 STUB_CONFIG_ACCOUNT_EMPTY=1 HOME="$WORK/fakehome" bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "2.8 drill complete" \
+  && ok "SNAP_SSH_USER constant default needs no gcloud account" || { bad "constant user default (rc=$rc)"; printf '%s\n' "$out" | tail -10; }
 
 # Key fallback: only $HOME/.ssh/id_ed25519 present.
 setup

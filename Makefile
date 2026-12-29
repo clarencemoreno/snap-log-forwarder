@@ -203,7 +203,7 @@ run-real-gcl:
 # deploy/phase2-rerun.sh. COMPILER_VM_RESERVATION_HELPER is auto-detected
 # from common Titan-Infra checkout locations (explicit export wins);
 # SNAP_SSH_USER defaults to the OS Login username derived from the
-# active account (export to override).
+# fixed constant clydemoreno_gmail_com (export to override).
 # Run in order, or `make phase2-all` for the whole sequence.
 cold-start:
 	@bash deploy/phase2-rerun.sh cold-start

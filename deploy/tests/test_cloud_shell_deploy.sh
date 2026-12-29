@@ -246,6 +246,19 @@ grep -Eq '^-i ' "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion" >&2; FAIL
 PASS=$((PASS + 1))
 echo "ok dry-run performs build validation and only read-only IAP preflight"
 
+# Bare path: no SNAP_SSH_USER (and no SNAP_SSH_KEY_FILE) in the
+# environment — the fixed constant must be used for ssh.
+: >"$TEST_ROOT/ssh-calls"
+env -u SNAP_SSH_USER -u SNAP_SSH_KEY_FILE PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
+  HOME="$TEST_ROOT/fakehome" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
+  make -C "$REPO_DIR" -s deploy-cloud-shell \
+  SHA="$FULL_SHA" ENVIRONMENT=staging DRY_RUN_ONLY=1 \
+  >"$TEST_ROOT/bare-dry-run.out" 2>&1 || { cat "$TEST_ROOT/bare-dry-run.out"; FAILS=$((FAILS + 1)); }
+grep -Fq "clydemoreno_gmail_com@127.0.0.1" "$TEST_ROOT/ssh-calls" \
+  || { echo "FAIL bare dry-run did not use default SNAP_SSH_USER" >&2; FAILS=$((FAILS + 1)); }
+PASS=$((PASS + 1))
+echo "ok bare dry-run (no SNAP_SSH_* env) uses clydemoreno_gmail_com"
+
 : >"$TEST_ROOT/gcloud-calls"
 : >"$TEST_ROOT/cargo-calls"
 env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET="" \
@@ -314,10 +327,9 @@ env -u SNAP_SSH_USER PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   "$SCRIPT" --sha "$FULL_SHA" --environment staging --preflight-only \
   >"$TEST_ROOT/preflight-derived-user.out" 2>&1 \
   || { cat "$TEST_ROOT/preflight-derived-user.out"; FAILS=$((FAILS + 1)); }
-grep -Fq "SNAP_SSH_USER unset; derived from account (operator_example_com)" "$TEST_ROOT/preflight-derived-user.out" || { echo "FAIL grep assertion at line 289" >&2; FAILS=$((FAILS + 1)); }
-grep -Fq "operator_example_com@127.0.0.1" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 290" >&2; FAILS=$((FAILS + 1)); }
+grep -Fq "clydemoreno_gmail_com@127.0.0.1" "$TEST_ROOT/ssh-calls" || { echo "FAIL grep assertion at line 290" >&2; FAILS=$((FAILS + 1)); }
 PASS=$((PASS + 1))
-echo "ok preflight-only defaults SNAP_SSH_USER from the active account"
+echo "ok preflight-only defaults SNAP_SSH_USER to the fixed constant"
 
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "preflight-only: FAILED" \

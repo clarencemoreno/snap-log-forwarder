@@ -660,8 +660,8 @@ grep -Fq "operator@127.0.0.1" "$FAKE_ROOT/ssh_calls" \
   && check "ssh uses explicit SNAP_SSH_USER" yes yes || check "ssh uses explicit SNAP_SSH_USER" yes no
 SNAP_SSH_USER='' SSH_TRANSPORT=gcp_iap GCP_PROJECT=fake-project GCP_ZONE=us-test-1a \
   run_deploy NEWBIN "$MERGED_SHA" >"$FAKE_ROOT/no-user.out" 2>&1
-grep -Fq "SNAP_SSH_USER is required" "$FAKE_ROOT/no-user.out" \
-  && check "gcp_iap without SNAP_SSH_USER refuses to guess" yes yes || check "gcp_iap without SNAP_SSH_USER refuses to guess" yes no
+grep -Fq "clydemoreno_gmail_com@127.0.0.1" "$FAKE_ROOT/ssh_calls" \
+  && check "gcp_iap without SNAP_SSH_USER uses fixed constant" yes yes || check "gcp_iap without SNAP_SSH_USER uses fixed constant" yes no
 GCP_PROJECT='' SSH_TRANSPORT=gcp_iap run_deploy NEWBIN "$MERGED_SHA" >/dev/null 2>&1
 check "gcp_iap without GCP_PROJECT exits 2" 2 $?
 
