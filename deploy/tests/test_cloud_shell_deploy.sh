@@ -90,7 +90,21 @@ if [ "${FAKE_SSH_FAIL:-0}" = 1 ]; then
   echo "ssh: connect to host 127.0.0.1: Connection reset by peer" >&2
   exit 255
 fi
-case "$*" in
+# remote_run sends `bash -s -- <args>` with the script on stdin.
+_script_file=""
+_remote_args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) shift; [ "$1" = "--" ] && shift; _remote_args=("$@"); break ;;
+    -i|-o|-p|-P) shift 2 ;;
+    -*) shift ;;
+    *) shift ;;
+  esac
+done
+if [ "${#_remote_args[@]}" -gt 0 ]; then
+  _script_file="$(mktemp)"; cat > "$_script_file"
+fi
+case "$(cat "$_script_file" 2>/dev/null)" in
   *snap-preflight-collector*)
     if [ "${FAKE_PREFLIGHT_BAD:-0}" = 1 ]; then
       _collector='STATE=active
@@ -130,11 +144,12 @@ CHECKPOINT_META=100:200'
     fi
     ;;
   *systemd-run*) exit 0 ;;
-  *"mktemp -d "*) echo /tmp/snap-deploy-staging/run.fake ;;
-  *"bash "*"/install.sh"*) echo "INSTALL_RESULT rollback=none" ;;
-  *"MainPID"*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
-  *"cat > "*|*"rm -rf "*) exit 0 ;;
-  *) echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
+  *mktemp*) echo /tmp/snap-deploy-staging/run.fake ;;
+  *install.sh*) echo "INSTALL_RESULT rollback=none" ;;
+  *MainPID*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
+  *canary_id*) exit 0 ;;
+  *'rm -rf'*) exit 0 ;;
+  *) if [ -n "$_script_file" ]; then exec bash -s -- "${_remote_args[@]}" < "$_script_file"; fi; echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
 esac
 EOF
 cat >"$STUB/scp" <<'EOF'
