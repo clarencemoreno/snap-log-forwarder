@@ -37,7 +37,7 @@ require_helper() {
       [ -f "$candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$candidate"; break; }
     done
     [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] || \
-      COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1)"
+      COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1 || true)"
   fi
   [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
     || die "COMPILER_VM_RESERVATION_HELPER must point at the reviewed Titan-Infra compiler_vm_reservation.py (clone Titan-Infra first)"

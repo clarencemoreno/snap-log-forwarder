@@ -109,7 +109,7 @@ if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
     [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
   done
   if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
-    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1)"
+    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1 || true)"
   fi
   [ -n "$COMPILER_VM_RESERVATION_HELPER" ] && \
     echo "cloud-shell-deploy: COMPILER_VM_RESERVATION_HELPER auto-detected ($COMPILER_VM_RESERVATION_HELPER)" >&2
@@ -693,6 +693,14 @@ case "$CHECKPOINT_PATH" in
 esac
 EOF
 POST_CANARY_CHECKPOINT="$(remote_run "$POST_CANARY_SCRIPT" "$ENV_FILE")" || true
+# Gate: the checkpoint must have advanced past the pre-deploy capture.
+# Only enforce when both captures are real size:mtime values; an
+# unavailable capture on either side is reported, not failed.
+if [ -n "${PRE_DEPLOY_CHECKPOINT_META:-}" ] && [ "$PRE_DEPLOY_CHECKPOINT_META" != unavailable ] \
+  && [ -n "${POST_CANARY_CHECKPOINT:-}" ] && [ "$POST_CANARY_CHECKPOINT" != unavailable ] \
+  && [ "$POST_CANARY_CHECKPOINT" = "$PRE_DEPLOY_CHECKPOINT_META" ]; then
+  die "checkpoint did not advance after canary (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT)"
+fi
 echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID, checkpoint $POST_CANARY_CHECKPOINT)"
 if [ "$ENVIRONMENT" = staging ]; then
   echo "[OK] Deployment checks complete; finalizing owned VM lifecycle and evidence"
