@@ -4,13 +4,13 @@ This document gives a new assistant enough project context to continue the
 remaining engineering and deployment work without relying on chat history.
 
 **Repository snapshot:** stale — last refreshed at `50a8a68` (PR #30,
-2026-12-24). **Do not use as current state.** Current work is on the
-`fix/pr62-codex-sol` branch (HEAD `1b41179` at last review); fetch
-`origin/main` and the current PR head before acting.
-Tasks 2.6/2.7 are checked in `tasks.md` (Dec 26 evidence) and PR #62
-is open/unmerged; always fetch and check the current `main` and
-current PR heads before acting; several reviews in this project were
-invalidated by later pushes. The authoritative task list is
+2026-12-24). **Do not use as current state.** PR #62 merged as
+`0a8b0aa` (head `1b41179`, 2026-12-29); its follow-up is on
+`fix/pr62-followup-is-enabled` based on `main`. Fetch `origin/main`
+and the current PR head before acting.
+Tasks 2.6/2.7 are checked in `tasks.md` (Dec 26 evidence); always fetch
+and check the current `main` and current PR heads before acting;
+several reviews in this project were invalidated by later pushes. The authoritative task list is
 `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`.
 
 **State at this snapshot:** PRs #1–#30 are merged (PR #27 was never
@@ -23,8 +23,7 @@ on a number.
 OpenSpec change. Phase 1 (preflight diagnostics) is complete
 (PR #28, `cf3a9d7`). Tasks 2.6 and 2.7 are checked in
 `tasks.md` with Dec 26 evidence (live staging deploy SHA
-`d229529f…` / canary SHA `74655ed5…`); 2.8 (forced health-failure drill) has not run. PR #62 is open and
-unmerged; its follow-up enables the unit only on a healthy install,
+`d229529f…` / canary SHA `74655ed5…`); 2.8 (forced health-failure drill) has not run. PR #62 merged (`0a8b0aa`); its follow-up enables the unit only on a healthy install,
 requires `is-enabled` + `KNOWN_GOOD_SHA256` baseline-digest match
 before the drill, and restores the exact prior enable state on
 rollback. Task 2.9 (cold-stop/start acceptance) is also unchecked
