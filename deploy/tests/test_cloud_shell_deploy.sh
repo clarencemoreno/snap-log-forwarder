@@ -155,6 +155,7 @@ CHECKPOINT_META=100:200'
   *install.sh*) echo "INSTALL_RESULT rollback=none" ;;
   *MainPID*) printf 'active|123|%s|100:200\n' "$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(type -P true)"; else shasum -a 256 "$(type -P true)"; fi | awk '{print $1}')" ;;
   *canary_id*) exit 0 ;;
+  *CHECKPOINT_PATH*) echo '101:201' ;;
   *'rm -rf'*) exit 0 ;;
   *) if [ -n "$_script_file" ]; then exec bash -s -- "${_remote_args[@]}" < "$_script_file"; fi; echo 'active|/opt/snap-staging/snap-log-forwarder|2|35sec' ;;
 esac
@@ -439,6 +440,13 @@ assert idx("gcloud compute instances start") < idx("gcloud compute instances sto
 PYORDER
 PASS=$((PASS + 1))
 echo "ok successful mocked staging acquires before scheduling and stops before release"
+
+# Checkpoint gate: an unavailable pre-deploy checkpoint must block the
+# live deploy with a clear error, not pass silently.
+export STUB SCRIPT FULL_SHA TEST_ROOT
+check_failure "checkpoint unavailable" \
+  "unavailable checkpoint blocks live deploy" \
+  bash -c 'printf "DEPLOY\n" | env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket COMPILER_VM_RESERVATION_HELPER="$TEST_ROOT/fake_guard.py" FAKE_VM_STATUS=TERMINATED FAKE_PREFLIGHT_OVERRIDE=CHECKPOINT_META=unavailable "$SCRIPT" --sha "$FULL_SHA" --environment staging' || true
 
 # 2.5d: finish() polls describe until TERMINATED before releasing; a
 # VM that never reaches TERMINATED retains the reservation.

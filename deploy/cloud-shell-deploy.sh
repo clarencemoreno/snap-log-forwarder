@@ -693,13 +693,15 @@ case "$CHECKPOINT_PATH" in
 esac
 EOF
 POST_CANARY_CHECKPOINT="$(remote_run "$POST_CANARY_SCRIPT" "$ENV_FILE")" || true
-# Gate: the checkpoint must have advanced past the pre-deploy capture.
-# Only enforce when both captures are real size:mtime values; an
-# unavailable capture on either side is reported, not failed.
-if [ -n "${PRE_DEPLOY_CHECKPOINT_META:-}" ] && [ "$PRE_DEPLOY_CHECKPOINT_META" != unavailable ] \
-  && [ -n "${POST_CANARY_CHECKPOINT:-}" ] && [ "$POST_CANARY_CHECKPOINT" != unavailable ] \
-  && [ "$POST_CANARY_CHECKPOINT" = "$PRE_DEPLOY_CHECKPOINT_META" ]; then
-  die "checkpoint did not advance after canary (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT)"
+# Gate: the checkpoint must be captured on both sides and must have
+# advanced past the pre-deploy capture. An empty/unavailable capture
+# on either side blocks the deploy — it must not pass silently.
+if [ -z "${PRE_DEPLOY_CHECKPOINT_META:-}" ] || [ "$PRE_DEPLOY_CHECKPOINT_META" = unavailable ] \
+  || [ -z "${POST_CANARY_CHECKPOINT:-}" ] || [ "$POST_CANARY_CHECKPOINT" = unavailable ]; then
+  die "checkpoint unavailable (pre-deploy='${PRE_DEPLOY_CHECKPOINT_META:-<empty>}' post='${POST_CANARY_CHECKPOINT:-<empty>}'); next step: verify CHECKPOINT_PATH in $ENV_FILE points at a readable checkpoint file on the target, then re-run the deploy"
+fi
+if [ "$POST_CANARY_CHECKPOINT" = "$PRE_DEPLOY_CHECKPOINT_META" ]; then
+  die "checkpoint did not advance after canary (pre-deploy=$PRE_DEPLOY_CHECKPOINT_META post=$POST_CANARY_CHECKPOINT); next step: check the service is consuming the watched source and the checkpoint file is writable, then re-run the deploy"
 fi
 echo "[OK] Post-deployment Cloud Logging record observed (canary $CANARY_ID, checkpoint $POST_CANARY_CHECKPOINT)"
 if [ "$ENVIRONMENT" = staging ]; then
