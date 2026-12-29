@@ -116,6 +116,22 @@ if [ -z "$COMPILER_VM_RESERVATION_HELPER" ]; then
 fi
 unset _candidate
 
+# Resolve the pre-authorized SSH key so `make deploy-staging` works with
+# no env vars set: an explicit SNAP_SSH_KEY_FILE wins (and must be
+# readable); otherwise prefer the Cloud Shell key, then id_ed25519.
+if [ -n "${SNAP_SSH_KEY_FILE:-}" ]; then
+  [ -r "$SNAP_SSH_KEY_FILE" ] \
+    || die "SNAP_SSH_KEY_FILE=$SNAP_SSH_KEY_FILE is not readable (missing/unreadable pre-authorized key); refusing to let gcloud publish a key"
+else
+  for _key in "$HOME/.ssh/google_compute_engine" "$HOME/.ssh/id_ed25519"; do
+    if [ -r "$_key" ]; then SNAP_SSH_KEY_FILE="$_key"; break; fi
+  done
+  [ -n "${SNAP_SSH_KEY_FILE:-}" ] \
+    || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (missing env: SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+fi
+export SNAP_SSH_KEY_FILE
+unset _key
+
 validate_word() {
   local label="$1" value="$2"
   printf '%s' "$value" | grep -Eq '^[A-Za-z0-9_.-]+$' \
@@ -312,7 +328,8 @@ remote_run() {
   # pre-authorized key. Never `gcloud compute ssh` — it publishes the
   # caller's public key into project metadata when one is not already
   # present, which would mutate the project during --preflight-only.
-  # Prerequisite: the key at $SNAP_SSH_KEY_FILE (default
+  # Prerequisite: the key at $SNAP_SSH_KEY_FILE (resolved above:
+  # explicit export, else ~/.ssh/google_compute_engine, then
   # ~/.ssh/id_ed25519) must already be authorized for this instance
   # (OS Login / authorized key) and the caller must have IAP tunnel
   # access. IdentitiesOnly + BatchMode refuse any other key or prompt.
@@ -322,7 +339,7 @@ remote_run() {
   # override. HostKeyAlias pins host-key verification to this instance
   # across the fresh local ports each tunnel allocates.
   local key_file port tunnel_pid rc tries
-  key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+  key_file="$SNAP_SSH_KEY_FILE"
   [ -r "$key_file" ] || die "remote_run requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
     || die "could not allocate a local port for the IAP tunnel"
@@ -452,11 +469,9 @@ sudo -n systemd-run \
 }
 
 # Fail fast on a missing pre-authorized SSH key before any lifecycle
-# mutation (reservation, VM start, auto-stop loop). remote_run also
-# checks, but only after the VM is already running.
-_key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
-[ -r "$_key_file" ] || die "pre-authorized SSH key not found at $_key_file (set SNAP_SSH_KEY_FILE, e.g. \$HOME/.ssh/google_compute_engine); refusing to let gcloud publish a key"
-unset _key_file
+# mutation (reservation, VM start, auto-stop loop). The key was
+# resolved (and exported) above; remote_run re-checks it.
+[ -r "$SNAP_SSH_KEY_FILE" ] || die "pre-authorized SSH key not found at $SNAP_SSH_KEY_FILE (set SNAP_SSH_KEY_FILE, e.g. \$HOME/.ssh/google_compute_engine); refusing to let gcloud publish a key"
 
 if [ "$ENVIRONMENT" = staging ] && [ "$PREFLIGHT_ONLY" = 0 ]; then
   if [ "$DRY_RUN_ONLY" = 1 ]; then

@@ -74,11 +74,13 @@ sha256_file() {
 # the caller's public key into project metadata when one is not already
 # present, mutating the project on every deploy. Instead, open an IAP tunnel
 # with `gcloud compute start-iap-tunnel` and use plain ssh/scp with a
-# pre-authorized key (SNAP_SSH_KEY_FILE, default ~/.ssh/id_ed25519).
+# pre-authorized key (SNAP_SSH_KEY_FILE, resolved in the gcp_iap
+# preconditions: explicit export, else ~/.ssh/google_compute_engine,
+# then ~/.ssh/id_ed25519).
 # IdentitiesOnly + BatchMode refuse any other key or prompt.
 iap_tunnel_start() {
   local key_file port tries
-  key_file="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}"
+  key_file="$SNAP_SSH_KEY_FILE"
   [ -r "$key_file" ] || die "gcp_iap requires a pre-authorized SSH key at $key_file (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')" \
     || die "could not allocate a local port for the IAP tunnel"
@@ -171,7 +173,18 @@ case "$SSH_TRANSPORT" in
     [ -n "$GCP_ZONE" ] || die "GCP_ZONE is required when SSH_TRANSPORT=gcp_iap"
     command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found on this machine"
     command -v python3 >/dev/null 2>&1 || die "python3 not found on this machine (needed for IAP tunnel port allocation)"
-    [ -r "${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519}" ] || die "gcp_iap requires a pre-authorized SSH key at ${SNAP_SSH_KEY_FILE:-$HOME/.ssh/id_ed25519} (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+    # Resolve the pre-authorized key: explicit export wins; otherwise
+    # prefer the Cloud Shell key, then id_ed25519.
+    if [ -n "${SNAP_SSH_KEY_FILE:-}" ]; then
+      [ -r "$SNAP_SSH_KEY_FILE" ] || die "SNAP_SSH_KEY_FILE=$SNAP_SSH_KEY_FILE is not readable (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+    else
+      for _key in "$HOME/.ssh/google_compute_engine" "$HOME/.ssh/id_ed25519"; do
+        if [ -r "$_key" ]; then SNAP_SSH_KEY_FILE="$_key"; break; fi
+      done
+      [ -n "${SNAP_SSH_KEY_FILE:-}" ] || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (set SNAP_SSH_KEY_FILE); refusing to let gcloud publish a key"
+    fi
+    export SNAP_SSH_KEY_FILE
+    unset _key
     ;;
   *) die "unknown SSH_TRANSPORT: $SSH_TRANSPORT (expected ssh|gcp_iap)" ;;
 esac

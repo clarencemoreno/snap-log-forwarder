@@ -142,8 +142,18 @@ cmd_verify() {
 wrapper_ssh_env() {
   require_ssh_user
   [ -n "${SNAP_SSH_USER:-}" ] || die "SNAP_SSH_USER is required for the wrapper's IAP transport"
-  export SNAP_SSH_KEY_FILE="${SNAP_SSH_KEY_FILE:-$HOME/.ssh/google_compute_engine}"
-  [ -r "$SNAP_SSH_KEY_FILE" ] || die "SNAP_SSH_KEY_FILE not readable: $SNAP_SSH_KEY_FILE"
+  # Explicit export wins; otherwise prefer the Cloud Shell key, then
+  # id_ed25519 (mirrors cloud-shell-deploy.sh / drill-health-failure.sh).
+  if [ -n "${SNAP_SSH_KEY_FILE:-}" ]; then
+    [ -r "$SNAP_SSH_KEY_FILE" ] || die "SNAP_SSH_KEY_FILE not readable: $SNAP_SSH_KEY_FILE"
+  else
+    for _key in "$HOME/.ssh/google_compute_engine" "$HOME/.ssh/id_ed25519"; do
+      if [ -r "$_key" ]; then SNAP_SSH_KEY_FILE="$_key"; break; fi
+    done
+    [ -n "${SNAP_SSH_KEY_FILE:-}" ] || die "no readable pre-authorized SSH key; checked \$HOME/.ssh/google_compute_engine and \$HOME/.ssh/id_ed25519 (set SNAP_SSH_KEY_FILE)"
+  fi
+  export SNAP_SSH_KEY_FILE
+  unset _key
   echo "phase2-rerun: wrapper SSH user=$SNAP_SSH_USER key=$SNAP_SSH_KEY_FILE"
 }
 
