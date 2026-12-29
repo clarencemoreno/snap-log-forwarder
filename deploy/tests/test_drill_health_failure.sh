@@ -158,7 +158,7 @@ EOF
   chmod +x "$WORK/bin/gcloud" "$WORK/bin/ssh" "$WORK/helper.py"
   printf '%s\n' 'SOURCE_PATHS=/var/lib/snap-staging/incoming/app.jsonl' \
     'CHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json' \
-    'GCL_PROJECT_ID=titan-project-10122026' \
+    'GCL_PROJECT_ID=portfolio-manager-485109' \
     'GCL_LOG_NAME=snap-log-forwarder-staging' >"$WORK/state/env"
   printf '%s\n' '{"level":"INFO","msg":"seed"}' >"$WORK/state/source.jsonl"
   (cd "$WORK/repo" && git init -q -b main && git config user.email t@t && git config user.name t \
@@ -197,15 +197,15 @@ out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ok "evidence creation failure" || bad "evidence creation failure"
 
 # Duplicate env key
-setup; printf '%s\n' 'SOURCE_PATHS=x' 'SOURCE_PATHS=y' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=titan-project-10122026' 'GCL_LOG_NAME=snap-log-forwarder-staging' >"$WORK/state/env"
+setup; printf '%s\n' 'SOURCE_PATHS=x' 'SOURCE_PATHS=y' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=portfolio-manager-485109' 'GCL_LOG_NAME=snap-log-forwarder-staging' >"$WORK/state/env"
 expect_fail "duplicate env key" "missing/duplicate/ambiguous" STUB_ENV="$WORK/state/env"
 
 # Missing env key
-setup; printf '%s\n' 'SOURCE_PATHS=x' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=titan-project-10122026' >"$WORK/state/env"
+setup; printf '%s\n' 'SOURCE_PATHS=x' 'CHECKPOINT_PATH=c' 'GCL_PROJECT_ID=portfolio-manager-485109' >"$WORK/state/env"
 expect_fail "missing env key" "missing/duplicate/ambiguous" STUB_ENV="$WORK/state/env"
 
 # Wrong project
-setup; python3 -c "import os,pathlib; p=pathlib.Path(os.environ['WORK']+'/state/env'); p.write_text(p.read_text().replace('titan-project-10122026','portfolio-manager-485109'))"
+setup; python3 -c "import os,pathlib; p=pathlib.Path(os.environ['WORK']+'/state/env'); p.write_text(p.read_text().replace('portfolio-manager-485109','titan-project-10122026'))"
 expect_fail "wrong GCL project" "staging env config failed validation" STUB_ENV="$WORK/state/env"
 
 # Symlinked source
@@ -260,7 +260,7 @@ expect_fail "sudo wrong service user" "sudo probe denied" STUB_SUDO_WRONG_SVC=1
 
 # Env value with shell metacharacters: treated as data, rejected, never executed
 setup
-printf 'SOURCE_PATHS=/var/lib/snap-staging/incoming/app.jsonl$(touch %s/pwned)\nCHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json\nGCL_PROJECT_ID=titan-project-10122026\nGCL_LOG_NAME=snap-log-forwarder-staging\n' "$WORK/state" >"$WORK/state/env"
+printf 'SOURCE_PATHS=/var/lib/snap-staging/incoming/app.jsonl$(touch %s/pwned)\nCHECKPOINT_PATH=/var/lib/snap-staging/checkpoints.json\nGCL_PROJECT_ID=portfolio-manager-485109\nGCL_LOG_NAME=snap-log-forwarder-staging\n' "$WORK/state" >"$WORK/state/env"
 out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'staging env config failed validation' && [ ! -e "$WORK/state/pwned" ] \
   && ok "env metacharacters rejected, not executed" || bad "env metacharacters (rc=$rc)"
