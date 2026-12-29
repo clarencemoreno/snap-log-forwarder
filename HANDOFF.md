@@ -5,9 +5,12 @@ remaining engineering and deployment work without relying on chat history.
 
 **Repository snapshot:** `origin/main` at
 `50a8a68` (merge of PR #30, "docs: reconcile Phase 2 OpenSpec tasks",
-2026-12-24). Always fetch and check the current `main` and current PR
-heads before acting; several reviews in this project were invalidated
-by later pushes.
+2026-12-24). **Stale snapshot — do not use as current state.**
+Tasks 2.6/2.7 are checked in `tasks.md` (Dec 26 evidence) and PR #62
+is open/unmerged; always fetch and check the current `main` and
+current PR heads before acting; several reviews in this project were
+invalidated by later pushes. The authoritative task list is
+`openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`.
 
 **State at this snapshot:** PRs #1–#30 are merged (PR #27 was never
 opened); no open PRs on `main` (this docs PR is open against it). The repo has no GitHub Actions workflow or normal CI checks —
@@ -17,10 +20,13 @@ on a number.
 
 **Current work:** the `provision-cloud-shell-runtime-contract`
 OpenSpec change. Phase 1 (preflight diagnostics) is complete
-(PR #28, `cf3a9d7`). Phase 2 staging provisioning was run but its
-evidence not retained, so tasks 2.1–2.5 are unchecked pending
-evidence re-runs (2.5a stays checked — its evidence is the PR #29
-merge); the live staging deploy (2.6) has not run.
+(PR #28, `cf3a9d7`). Tasks 2.6 and 2.7 are checked in
+`tasks.md` with Dec 26 evidence (live staging deploy SHA
+`d229529f…` / canary SHA `74655ed5…`); 2.8 (forced health-failure
+drill) has not run. PR #62 (drill precondition + stage diagnostics)
+is open and unmerged; its follow-up enables the unit only on a
+healthy install and requires `is-enabled` + baseline-digest match
+before the drill. Production has not been migrated.
 Production has not been migrated. See
 `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
 for the authoritative task list and

@@ -100,7 +100,9 @@ case "$cmd" in
     echo "$cmd"
     exit 0 ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p ActiveState --value "*)
-    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo active ;;
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_ACTIVE_QUERY_FAIL:-}" = 1 ] && exit 1; [ "${STUB_INACTIVE:-}" = 1 ] && echo inactive || echo active ;;
+  "sudo -n -u root -- /usr/bin/systemctl is-enabled "*)
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; [ "${STUB_DISABLED:-}" = 1 ] && echo disabled || echo enabled ;;
   "sudo -n -u root -- /usr/bin/systemctl show -p MainPID --value "*)
     printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"; echo 123 ;;
   "sudo -n -u root -- /usr/bin/sha256sum /proc/"*)
@@ -108,6 +110,10 @@ case "$cmd" in
     [ "$STUB_HASH_DENY" = 1 ] && exit 1
     target="${cmd##*sha256sum }"
     echo "$STUB_DIGEST  $target" ;;
+  "sudo -n -u root -- /usr/bin/sha256sum /opt/"*)
+    printf '%s\n' "$cmd" >>"$WORK/sudo-runs.log"
+    target="${cmd##*sha256sum }"
+    echo "${STUB_LIVE_DIGEST:-$STUB_DIGEST}  $target" ;;
   "sudo -n -u root -- /usr/bin/python3 - "*)
     runtime="$(printf '%s\n' "$cmd" | sed -n '1s/ <<.*//p')"
     printf '%s\n' "$runtime" >>"$WORK/sudo-runs.log"
@@ -168,6 +174,7 @@ EOF
   export STUB_SUDO_DENY=0 STUB_SUDO_WRONG_RUNAS=0 STUB_SUDO_WRONG_SVC=0
   export STUB_SUDO_DENY_HASH=0 STUB_SUDO_WRONG_HASH_ARG=0 STUB_HASH_DENY=0
   export STUB_DIGEST=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  export KNOWN_GOOD_SHA256="$STUB_DIGEST"
   export STUB_ENV="$WORK/state/env" STUB_ENV_FILE=/etc/default/snap-log-forwarder-staging STUB_SVC_USER=snap
   export STUB_CKPT=999999 STUB_UNIT_DUP=0 STUB_UNIT_NO_USER=0 STUB_UNIT_IGNORE_ERRORS=0
   export COMPILER_VM_RESERVATION_HELPER="$WORK/helper.py"
@@ -238,9 +245,54 @@ expect_fail "duplicate unit EnvironmentFile" "cannot parse unit" STUB_UNIT_DUP=1
 setup
 expect_fail "missing unit User" "cannot parse unit" STUB_UNIT_NO_USER=1
 
+# No prior running install: precondition names the remedy (2.6 first)
+# and blocks before any health-failure injection ([4/7]) or canary ([5/7]).
+setup
+out="$(STUB_INACTIVE=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'precondition: staging service is not running' \
+  && ! printf '%s' "$out" | grep -q '\[4/7\]' && ! printf '%s' "$out" | grep -q '\[5/7\]' \
+  && ok "inactive service precondition blocks before injection/canary" || bad "inactive service precondition (rc=$rc)"
+
 # Invalid process digest
 setup
 expect_fail "invalid digest" "pre-drill process proof failed" STUB_DIGEST=not-a-hash
+
+# ActiveState query failure is distinct from inactive (remedy differs)
+# and blocks before any health-failure injection ([4/7]) or canary ([5/7]).
+setup
+out="$(STUB_ACTIVE_QUERY_FAIL=1 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'precondition: ActiveState query failed' \
+  && ! printf '%s' "$out" | grep -q '\[4/7\]' && ! printf '%s' "$out" | grep -q '\[5/7\]' \
+  && ok "ActiveState query failure blocks before injection/canary" || bad "ActiveState query failure (rc=$rc)"
+
+# Started but not enabled: would not survive VM stop/start
+setup
+expect_fail "not enabled precondition" "precondition: staging service is not enabled" STUB_DISABLED=1
+
+# Running process does not match recorded 2.6 artifact (live binary)
+setup
+expect_fail "baseline digest mismatch" "live binary digest.*!= KNOWN_GOOD_SHA256" STUB_LIVE_DIGEST=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+
+# KNOWN_GOOD_SHA256: unset / invalid / proc mismatch / live mismatch (all before deploy)
+setup
+out="$(env -u KNOWN_GOOD_SHA256 bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'KNOWN_GOOD_SHA256 must be set' \
+  && ok "KNOWN_GOOD unset blocks before deploy" || bad "KNOWN_GOOD unset (rc=$rc)"
+setup
+expect_fail "KNOWN_GOOD invalid" "KNOWN_GOOD_SHA256 must be set" KNOWN_GOOD_SHA256=nothex
+setup
+expect_fail "KNOWN_GOOD proc mismatch" "running process digest.*!= KNOWN_GOOD_SHA256" KNOWN_GOOD_SHA256=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+setup
+expect_fail "KNOWN_GOOD live mismatch" "live binary digest.*!= KNOWN_GOOD_SHA256" STUB_LIVE_DIGEST=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+setup
+out="$(bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && grep -q "KNOWN_GOOD_SHA256=$STUB_DIGEST" "$WORK"/evidence/2.8-drill.*/baseline-digests.txt \
+  && ok "baseline digests recorded in evidence" || bad "baseline digests evidence (rc=$rc)"
+
+# Digest with shell metacharacters is data, never executed
+setup
+out="$(env STUB_DIGEST='$(touch '"$WORK"'/pwned)' bash "$WORK/drill.sh" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && [ ! -e "$WORK/pwned" ] && ok "digest injection not executed" || bad "digest injection (rc=$rc)"
 
 # Checkpoint file_id mismatch (no entry for the canary's file)
 setup

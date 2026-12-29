@@ -554,9 +554,11 @@ sudo_cmd() { # sudo_cmd <runas> <argv...>
   printf '%s' "$cmd"
 }
 probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
+  # Return 1 (not die) so callers can log the failing stage; callers
+  # that have no finer diagnosis die with the probe message.
   local runtime_cmd="$1" probe_cmd
   probe_cmd="$(printf '%s' "$runtime_cmd" | sed 's/^sudo -n -u /sudo -n -l -u /')"
-  remote_assert "$probe_cmd" >/dev/null || die "sudo probe denied for runtime argv: $runtime_cmd"
+  remote_assert "$probe_cmd" >/dev/null
 }
 
 # Read the env file once with privilege, remotely; parse as data
@@ -564,7 +566,7 @@ probe_sudo_cmd() { # probe_sudo_cmd <runtime sudo command string>
 # emit JSON. Validate locally: plain absolute paths, no control
 # characters, staging project/log pinned.
 ENV_READ_CMD="$(sudo_cmd root /usr/bin/python3 - "$ENV_FILE")"
-probe_sudo_cmd "$ENV_READ_CMD"
+probe_sudo_cmd "$ENV_READ_CMD" || die "sudo probe denied for runtime argv: $ENV_READ_CMD"
 remote_assert "$ENV_READ_CMD <<'PYEOF'
 import json, sys
 seen = {}
@@ -610,28 +612,68 @@ log "[OK] staging config: source=$SOURCE_PATH checkpoint=$CHECKPOINT_PATH projec
 # Process proof: ActiveState + numeric MainPID + digest of /proc/<pid>/exe.
 # Capture sha256sum success directly (pipefail); validate exactly 64
 # hex characters before comparing pre/post digests.
-process_digest() {
-  local active_cmd pid_cmd state pid hash_cmd digest
-  active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
-  probe_sudo_cmd "$active_cmd" || return 1
-  state="$(remote_assert "$active_cmd")" || return 1
-  [ "$state" = active ] || return 1
+process_digest() { # process_digest [pre-queried ActiveState]
+  local pid_cmd state pid hash_cmd digest
+  if [ $# -ge 1 ]; then
+    state="$1"  # precondition already probed+queried it; do not re-query
+  else
+    local active_cmd
+    active_cmd="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
+    probe_sudo_cmd "$active_cmd" || { log_file "drill: process proof: ActiveState sudo probe denied"; return 1; }
+    state="$(remote_assert "$active_cmd")" || { log_file "drill: process proof: ActiveState query failed"; return 1; }
+    [ "$state" = active ] || { log_file "drill: process proof: ActiveState=$state (expected active)"; return 1; }
+  fi
 
   pid_cmd="$(sudo_cmd root /usr/bin/systemctl show -p MainPID --value "$SERVICE_NAME")"
-  probe_sudo_cmd "$pid_cmd" || return 1
-  pid="$(remote_assert "$pid_cmd")" || return 1
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$pid" -gt 0 ] || return 1
+  probe_sudo_cmd "$pid_cmd" || { log_file "drill: process proof: MainPID sudo probe denied"; return 1; }
+  pid="$(remote_assert "$pid_cmd")" || { log_file "drill: process proof: MainPID query failed"; return 1; }
+  case "$pid" in ''|*[!0-9]*) log_file "drill: process proof: MainPID not numeric: '$pid'"; return 1 ;; esac
+  [ "$pid" -gt 0 ] || { log_file "drill: process proof: MainPID not positive: $pid"; return 1; }
 
   hash_cmd="$(sudo_cmd root /usr/bin/sha256sum "/proc/$pid/exe")"
-  probe_sudo_cmd "$hash_cmd" || return 1
-  digest="$(remote_assert "$hash_cmd")" || return 1
-  [[ "$digest" =~ ^([0-9a-f]{64})[[:space:]]+(/proc/[0-9]+/exe)$ ]] || return 1
-  [ "${BASH_REMATCH[2]}" = "/proc/$pid/exe" ] || return 1
+  probe_sudo_cmd "$hash_cmd" || { log_file "drill: process proof: /proc/$pid/exe hash sudo probe denied"; return 1; }
+  digest="$(remote_assert "$hash_cmd")" || { log_file "drill: process proof: /proc/$pid/exe hash query failed"; return 1; }
+  [[ "$digest" =~ ^([0-9a-f]{64})[[:space:]]+(/proc/[0-9]+/exe)$ ]] || { log_file "drill: process proof: malformed hash output: '$digest'"; return 1; }
+  [ "${BASH_REMATCH[2]}" = "/proc/$pid/exe" ] || { log_file "drill: process proof: hash path ${BASH_REMATCH[2]} != /proc/$pid/exe"; return 1; }
   printf '%s' "${BASH_REMATCH[1]}"
 }
-PRE_DIGEST="$(process_digest)" || die "pre-drill process proof failed"
-log "pre-drill process digest=$PRE_DIGEST"
+# Precondition: the drill proves rollback of a *prior* running install
+# (rollback=restored + digest restored). Provisioning deliberately
+# leaves the unit unstarted, so on a fresh staging box there is no
+# process to prove — fail here with the remedy, not at the digest.
+# Probe first (same invariant as every other privileged use), and
+# query to a file so a remote_assert die() (tee to stdout) cannot
+# pollute the captured state value.
+PRE_STATE_CMD="$(sudo_cmd root /usr/bin/systemctl show -p ActiveState --value "$SERVICE_NAME")"
+probe_sudo_cmd "$PRE_STATE_CMD" || die "sudo probe denied for runtime argv: $PRE_STATE_CMD"
+remote_assert "$PRE_STATE_CMD" >"$EVIDENCE_DIR/pre-state.txt" 2>/dev/null || die "precondition: ActiveState query failed (see drill log); not a service-state result"
+PRE_STATE="$(cat "$EVIDENCE_DIR/pre-state.txt")"
+[ "$PRE_STATE" = active ] || die "precondition: staging service is not running (ActiveState=${PRE_STATE:-<empty>}); establish a verified, boot-persistent baseline first (live staging deploy 2.6, which enables the unit) — the drill requires a prior running install to roll back to"
+# Boot persistence: a 2.6 install that was only started (not enabled)
+# would not survive the VM stop/start this drill performs.
+ENABLED_CMD="$(sudo_cmd root /usr/bin/systemctl is-enabled "$SERVICE_NAME")"
+probe_sudo_cmd "$ENABLED_CMD" || die "precondition: is-enabled sudo probe denied for runtime argv: $ENABLED_CMD"
+remote_assert "$ENABLED_CMD" >"$EVIDENCE_DIR/pre-enabled.txt" 2>/dev/null || die "precondition: is-enabled query failed (see drill log); not a service-state result"
+PRE_ENABLED="$(cat "$EVIDENCE_DIR/pre-enabled.txt")"
+[ "$PRE_ENABLED" = enabled ] || die "precondition: staging service is not enabled (is-enabled=${PRE_ENABLED:-<empty>}); establish a verified, boot-persistent baseline first (live staging deploy 2.6, which enables and verifies the unit)"
+PRE_DIGEST="$(process_digest "$PRE_STATE")" || die "pre-drill process proof failed (see process-proof stage above)"
+# Baseline must be the pinned recorded 2.6 artifact: KNOWN_GOOD_SHA256
+# (64 hex, required) must equal BOTH the running process digest and
+# the installed binary digest. Each mismatch is diagnosed separately
+# so a stale pin, a wrong live file, and a wrong process are not
+# conflated. This runs before any deploy/canary mutation.
+KNOWN_GOOD_SHA256="${KNOWN_GOOD_SHA256:-}"
+[[ "$KNOWN_GOOD_SHA256" =~ ^[0-9a-f]{64}$ ]] || die "precondition: KNOWN_GOOD_SHA256 must be set to the recorded 2.6 artifact digest (64 lowercase hex); got '${KNOWN_GOOD_SHA256:-<unset>}'"
+LIVE_HASH_CMD="$(sudo_cmd root /usr/bin/sha256sum "$INSTALL_DIR/$BINARY_NAME")"
+probe_sudo_cmd "$LIVE_HASH_CMD" || die "precondition: live-binary hash sudo probe denied for runtime argv: $LIVE_HASH_CMD"
+remote_assert "$LIVE_HASH_CMD" >"$EVIDENCE_DIR/pre-live-hash.txt" 2>/dev/null || die "precondition: live-binary hash query failed (see drill log)"
+LIVE_DIGEST="$(awk '{print $1}' "$EVIDENCE_DIR/pre-live-hash.txt")"
+[[ "$LIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]] || die "precondition: malformed live-binary digest: '$LIVE_DIGEST'"
+printf 'KNOWN_GOOD_SHA256=%s\nPRE_DIGEST=%s\nLIVE_DIGEST=%s\n' "$KNOWN_GOOD_SHA256" "$PRE_DIGEST" "$LIVE_DIGEST" >"$EVIDENCE_DIR/baseline-digests.txt"
+[ "$PRE_DIGEST" = "$KNOWN_GOOD_SHA256" ] || die "precondition: running process digest $PRE_DIGEST != KNOWN_GOOD_SHA256 $KNOWN_GOOD_SHA256 (pinned 2.6 artifact); establish a verified, boot-persistent baseline first (live staging deploy 2.6)"
+[ "$LIVE_DIGEST" = "$KNOWN_GOOD_SHA256" ] || die "precondition: live binary digest $LIVE_DIGEST != KNOWN_GOOD_SHA256 $KNOWN_GOOD_SHA256 (pinned 2.6 artifact); establish a verified, boot-persistent baseline first (live staging deploy 2.6)"
+[ "$PRE_DIGEST" = "$LIVE_DIGEST" ] || die "precondition: running process digest $PRE_DIGEST != live binary digest $LIVE_DIGEST; establish a verified, boot-persistent baseline first (live staging deploy 2.6)"
+log "pre-drill process digest=$PRE_DIGEST live digest=$LIVE_DIGEST known-good=$KNOWN_GOOD_SHA256 (all match pinned 2.6 artifact)"
 
 # --- Step 4: forced health-failure drill -----------------------------------
 log "[4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false'"
@@ -654,8 +696,10 @@ grep -q "install: health check failed for sha=$SHA" "$DRILL_LOG" \
   || die "no exact health-check failure evidence in this run's transcript"
 [ "$INSTALL_RESULT" = "INSTALL_RESULT rollback=restored" ] \
   || die "expected rollback=restored, got: ${INSTALL_RESULT:-<none>}"
-POST_DIGEST="$(process_digest)" || die "post-drill process proof failed"
+POST_DIGEST="$(process_digest)" || die "post-drill process proof failed (see process-proof stage above)"
+printf 'POST_DIGEST=%s\nKNOWN_GOOD_SHA256=%s\n' "$POST_DIGEST" "$KNOWN_GOOD_SHA256" >>"$EVIDENCE_DIR/baseline-digests.txt"
 [ "$POST_DIGEST" = "$PRE_DIGEST" ] || die "running process digest not restored: pre=$PRE_DIGEST post=$POST_DIGEST"
+[ "$POST_DIGEST" = "$KNOWN_GOOD_SHA256" ] || die "post-drill process digest $POST_DIGEST != KNOWN_GOOD_SHA256 $KNOWN_GOOD_SHA256"
 log "[OK] forced health failure rolled back; process digest restored ($POST_DIGEST)"
 
 # --- Step 5: canary ---------------------------------------------------------
@@ -668,7 +712,7 @@ CANARY_ID="snap-drill-${RESERVATION_RUN_ID}-$(python3 -c 'import secrets; print(
 # line to be newline-terminated valid JSON, loop until the whole
 # canary is written, and record the end offset from that same fd.
 CANARY_CMD="$(sudo_cmd "$SVC_USER" /usr/bin/python3 - "$SOURCE_PATH" "$CANARY_ID")"
-probe_sudo_cmd "$CANARY_CMD"
+probe_sudo_cmd "$CANARY_CMD" || die "sudo probe denied for runtime argv: $CANARY_CMD"
 verify_lease "before canary append after sudo probe"
 remote_assert "$CANARY_CMD <<'PYEOF'
 import json, os, sys
@@ -753,7 +797,7 @@ cleanup_vm_and_release "step-6" || die "step-6 cleanup failed; reservation retai
 
 # --- Step 7: summary --------------------------------------------------------
 log "[7/7] Summary"
-log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT PRE_DIGEST=$PRE_DIGEST POST_DIGEST=$POST_DIGEST CANARY_ID=$CANARY_ID"
+log "DRILL_EXIT=$DRILL_EXIT INSTALL_RESULT=$INSTALL_RESULT PRE_DIGEST=$PRE_DIGEST POST_DIGEST=$POST_DIGEST KNOWN_GOOD_SHA256=$KNOWN_GOOD_SHA256 CANARY_ID=$CANARY_ID"
 log "evidence: $EVIDENCE_DIR (drill log: $LOG_FILE, deploy transcript: $DRILL_LOG)"
 log "[OK] 2.8 drill complete"
 trap - EXIT

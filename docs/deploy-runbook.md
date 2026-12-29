@@ -4,12 +4,14 @@ This is the operator procedure for the Cloud Shell deploy path (OpenSpec
 changes `compiler-vm-deploy` and `provision-cloud-shell-runtime-contract`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
-**Status (updated 2026-12-25, `main` = `50a8a68`):** Phase 1
-preflight diagnostics is complete (PR #28, `cf3a9d7`). Phase 2
-staging provisioning was run but its evidence was not retained, so
-tasks 2.1–2.5 are unchecked pending evidence re-runs (2.5a stays
-checked — its evidence is the PR #29 merge); the live
-staging deploy (2.6) has not run. Production has not been migrated.
+**Status (updated 2026-12-29, PR #62 open/unmerged):** Phase 1
+preflight diagnostics is complete (PR #28, `cf3a9d7`). Tasks 2.6
+and 2.7 are checked in `tasks.md` with Dec 26 evidence (live staging
+deploy SHA `d229529f…`, canary SHA `74655ed5…`); 2.8 (forced
+health-failure drill) has not run. Production has not been migrated.
+The authoritative task list is
+`openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`;
+`HANDOFF.md` is a snapshot, not the task list.
 The Cloud Shell wrapper is the current deploy path; the direct
 `deploy.sh`/`install.sh` path below remains independently runnable.
 
