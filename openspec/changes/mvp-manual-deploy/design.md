@@ -27,6 +27,19 @@ Both platforms use the same stage order:
 
 ## Iteration 1: Local Mac Mini Targets
 
+The local-Mac target map SHALL be one explicit data source for the values below.
+It is defined in
+`openspec/changes/mvp-manual-deploy/local-mac-target-map.env`.
+
+| Environment | Project | Zone | VM | Service | EnvironmentFile | Install dir | Binary | GCL log |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Staging | `portfolio-manager-485109` | `us-central1-a` | `titan-compiler-vm` | `snap-log-forwarder-staging` | `/etc/default/snap-log-forwarder-staging` | `/opt/snap-staging` | `snap-log-forwarder` | `snap-log-forwarder-staging` |
+| Production | `portfolio-manager-485109` | `us-central1-a` | `portfolio-manager-rust` | `snap-log-forwarder` | `/etc/snap/env` | `/opt/snap` | `snap-log-forwarder` | `titan-trader-diagnostics` |
+
+All local-Mac scripts and Make targets must reject an unknown environment
+instead of inferring values from another target. VM access must use
+`gcp_iap`; direct SSH outside IAP is not valid for the target map.
+
 The Mac implementation should expose small Make targets for independent use:
 
 - Host and tool preflight.

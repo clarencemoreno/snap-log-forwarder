@@ -74,7 +74,14 @@ resolution.
 | Service | `snap-log-forwarder-staging` | `snap-log-forwarder` |
 | EnvironmentFile | `/etc/default/snap-log-forwarder-staging` | `/etc/snap/env` |
 | Install directory | `/opt/snap-staging` | `/opt/snap` |
+| Binary | `snap-log-forwarder` | `snap-log-forwarder` |
+| Cloud Logging log | `snap-log-forwarder-staging` | `titan-trader-diagnostics` |
 | Canary timeout | 5 minutes | 5 minutes |
+
+The machine-readable local-Mac target map is
+`openspec/changes/mvp-manual-deploy/local-mac-target-map.env`. It contains only
+target identities and paths, not credentials or EnvironmentFile values. Future
+Mac Make targets must consume this map or preserve these values exactly.
 
 ## Shared Acceptance Rules
 
