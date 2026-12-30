@@ -18,7 +18,7 @@ Both platforms use the same stage order:
 2. Resolve the explicit target environment and VM contract.
 3. Confirm IAP and operator identity.
 4. Run read-only preflight.
-5. Build or obtain a verified Linux x86-64 artifact.
+5. Build a verified Linux x86-64 artifact on `titan-compiler-vm`.
 6. Run a dry-run that changes no runtime state.
 7. Run the live deployment with environment-specific approval.
 8. Verify the running artifact and checkpoint state.
@@ -62,6 +62,12 @@ artifact manifest, and running process are fail-closed.
 The local-Mac target map SHALL be one explicit data source for the values below.
 It is defined in
 `openspec/changes/mvp-manual-deploy/local-mac-target-map.env`.
+
+`titan-compiler-vm` is the only MVP build host. Lima may serve as a local
+integration-test environment, but it is not used to produce the deploy artifact
+for staging or production. Both the local-Mac and Cloud Shell paths shall
+invoke the compiler VM through IAP and copy the verified artifact back only after
+its SHA, ELF type, architecture, and checksum validation pass.
 
 | Environment | Project | Zone | VM | Service | EnvironmentFile | Install dir | Binary | GCL log |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -107,9 +113,8 @@ explicit SHA and environment rather than silently resolving a branch.
 The staging mini targets should compose into one Mac staging target. The
 production mini targets should compose into one Mac production target.
 
-The local implementation may use a Linux VM to build and test. It must not
-attempt to deploy the Mac artifact. A prebuilt Linux x86-64 artifact is allowed
-only if the artifact, SHA, architecture, and checksum are validated.
+The local implementation must build and test on `titan-compiler-vm`. It must
+not attempt to deploy the Mac artifact or obtain a Linux artifact from Lima.
 
 ## Iteration 1: Staging Flow
 
