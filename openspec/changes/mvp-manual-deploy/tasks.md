@@ -1,21 +1,97 @@
-# Tasks: MVP Manual Staging Deployment
+# Tasks: Two-Iteration MVP Deployment
 
-## 1. Specification
+All tasks below are implementation specifications. This planning change only
+records and separates the work; no live deployment or production mutation is
+authorized by these tasks.
 
-- [ ] 1.1 Add `make mvp` to the proposed entry-point contract without
-  implementing scripts or Makefile changes.
-- [ ] 1.2 Define the fixed VM, project, zone, 30-minute cap, staging service,
-  EnvironmentFile, install directory, build folder, quick-test command, and
-  five-minute canary timeout.
-- [ ] 1.3 Define exact-SHA clone/build behavior with no floating
-  branch or latest resolution.
-- [ ] 1.4 Define canary and checkpoint acceptance gates.
-- [ ] 1.5 Define service-first, VM-second cleanup and verification for success,
-  failure, and abort.
+## 1. Shared Specification
 
-## 2. Explicit Exclusions
+- [ ] 1.1 Define the explicit target map for local-Mac staging and production.
+- [ ] 1.2 Define the explicit target map for Cloud Shell staging and production.
+- [ ] 1.3 Define the exact-SHA provenance gate for every live path.
+- [ ] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation.
+- [ ] 1.5 Define IAP-only VM access and SSH key/user resolution.
+- [ ] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
+- [ ] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
+- [ ] 1.8 Define production migration and live-deploy approvals as separate gates.
 
-- [ ] 2.1 Confirm that reservation/lease logic is not part of this MVP.
-- [ ] 2.2 Confirm that evidence upload is not part of this MVP.
-- [ ] 2.3 Confirm that manifests and prebuilt artifacts are not part of this MVP.
-- [ ] 2.4 Confirm that old-binary restore and rollback are not part of this MVP.
+## 2. Iteration 1: Local Mac - Mini Make Targets
+
+- [ ] 2.1 Add a local-Mac host/tool preflight target.
+- [ ] 2.2 Add a staging preflight target.
+- [ ] 2.3 Add a staging dry-run target.
+- [ ] 2.4 Add a staging live-deploy target.
+- [ ] 2.5 Add a staging process-digest and canary/checkpoint verification target.
+- [ ] 2.6 Add a staging forced-health-failure rollback drill target.
+- [ ] 2.7 Add a production preflight target.
+- [ ] 2.8 Add a production migration/dry-run target.
+- [ ] 2.9 Add a production live-deploy target.
+- [ ] 2.10 Add production process-digest and canary/checkpoint verification.
+- [ ] 2.11 Add staging and production cleanup/reconciliation targets.
+
+## 3. Iteration 1: Local Mac - Consolidation
+
+- [ ] 3.1 Compose the staging mini targets into `mvp-mac-staging`.
+- [ ] 3.2 Compose the production mini targets into `mvp-mac-production`.
+- [ ] 3.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=mac`.
+- [ ] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.
+- [ ] 3.5 Document Mac build, IAP, approval, evidence, and cleanup procedures.
+- [ ] 3.6 Add focused shell tests for all Mac mini targets and refusal cases.
+- [ ] 3.7 Pass staging acceptance before production implementation is enabled.
+
+## 4. Iteration 1: Local Mac - Staging Acceptance
+
+- [ ] 4.1 Preflight `titan-compiler-vm` from the Mac.
+- [ ] 4.2 Build or validate the selected merged SHA as Linux x86-64.
+- [ ] 4.3 Run staging dry-run with no runtime mutation.
+- [ ] 4.4 Run staging live deployment.
+- [ ] 4.5 Verify process digest and exact canary delivery.
+- [ ] 4.6 Verify pre/post checkpoint metadata changed.
+- [ ] 4.7 Run and verify the forced health-failure rollback drill.
+- [ ] 4.8 Stop the staging service and VM and verify `TERMINATED`.
+- [ ] 4.9 Capture and review staging evidence before production work.
+
+## 5. Iteration 1: Local Mac - Production Acceptance
+
+- [ ] 5.1 Obtain explicit migration approval separately from deploy approval.
+- [ ] 5.2 Back up and validate the legacy production unit and EnvironmentFile.
+- [ ] 5.3 Implement and test the production migration in the Mac workflow.
+- [ ] 5.4 Run production preflight and dry-run.
+- [ ] 5.5 Obtain explicit live-production approval.
+- [ ] 5.6 Run production live deployment.
+- [ ] 5.7 Verify process digest, exact canary delivery, and checkpoint advancement.
+- [ ] 5.8 Confirm the production VM remains running.
+- [ ] 5.9 Preserve the accepted SHA and evidence path in repository records.
+
+## 6. Iteration 2: Cloud Shell - Separate Implementation
+
+- [ ] 6.1 Add separate Cloud Shell setup/documentation files.
+- [ ] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
+- [ ] 6.3 Add separate staging mini targets for IAP and evidence handling.
+- [ ] 6.4 Add separate production mini targets and approval gates.
+- [ ] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
+  only through explicit shared helpers or documented contracts.
+- [ ] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
+- [ ] 6.7 Repeat staging acceptance before Cloud Shell production work.
+
+## 7. Iteration 2: Cloud Shell - Consolidation
+
+- [ ] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
+- [ ] 7.2 Compose Cloud Shell production mini targets into
+  `mvp-cloud-shell-production`.
+- [ ] 7.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=cloud-shell`.
+- [ ] 7.4 Ensure the Mac and Cloud Shell entry points share argument names,
+  acceptance output, and refusal behavior.
+- [ ] 7.5 Document separate local-Mac and Cloud Shell setup paths.
+- [ ] 7.6 Retain platform-specific Make targets for troubleshooting and isolation.
+
+## 8. Validation and Closeout
+
+- [ ] 8.1 Run local unit and shell test suites.
+- [ ] 8.2 Run strict OpenSpec validation for this change.
+- [ ] 8.3 Update the operator runbook with Mac-first and Cloud Shell-second steps.
+- [ ] 8.4 Update `HANDOFF.md` only after evidence-backed staging and production
+  outcomes exist.
+- [ ] 8.5 Archive this change only after both iteration acceptance criteria pass.
+- [ ] 8.6 Preserve unresolved Cloud Shell work in the separate Cloud Shell change
+  rather than silently carrying it into the Mac MVP.

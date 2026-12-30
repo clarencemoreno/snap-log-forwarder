@@ -1,63 +1,168 @@
-# Design: MVP Manual Staging Deployment
+# Design: Two-Iteration MVP Deployment
 
 ## Context
 
-The MVP is a human-operated staging deployment run from the operator's Mac.
-It deliberately omits the existing reservation, evidence, manifest, and
-rollback subsystems.
+The deployment MVP is first an operator workflow, not an application change.
+It must prove that staging is repeatable and safe before production migration
+or Cloud Shell orchestration begins.
 
-The remaining blocker is acceptance: exact canary delivery and an actual
-checkpoint change must both succeed. A live log record alone is insufficient.
+Iteration 1 uses the local Mac as the invoking host. Iteration 2 introduces
+separate Cloud Shell scripts only after the Mac workflow passes. Both iterations
+share acceptance semantics but must not share unreviewed implementation code.
 
-## Fixed Execution Flow
+## Shared Workflow
 
-1. Start from a Mac and invoke `make mvp`.
-2. Launch `titan-compiler-vm` in project
-   `portfolio-manager-485109`, zone `us-central1-a`.
-3. Arm `systemd-run --on-active=30min` equivalent poweroff behavior before
-   clone/build/deploy work.
-4. Clone and pin one exact full SHA in
-   `/tmp/snap-log-forwarder-mvp`; no branch or "latest" resolves at build time.
-5. Compile on the Linux VM and run the quick test command
-   `cargo test --locked -- --test-threads=1`, followed by the Linux release
-   build.
-6. Install and start `snap-log-forwarder-staging` under
-   `/opt/snap-staging` using
-   `/etc/default/snap-log-forwarder-staging`.
-7. Run smoke checks and verify the running process where applicable.
-8. Capture pre-canary checkpoint metadata. Append one unique canary record.
-   Observe that exact ID in Cloud Logging within five minutes, then require
-   populated, changed post-canary checkpoint metadata.
-9. Stop `snap-log-forwarder-staging`, verify it stopped, stop
-   `titan-compiler-vm`, and verify it is `TERMINATED`.
+Both platforms use the same stage order:
 
-## Failure and Abort Semantics
+1. Resolve and verify a complete merged SHA.
+2. Resolve the explicit target environment and VM contract.
+3. Confirm IAP and operator identity.
+4. Run read-only preflight.
+5. Build or obtain a verified Linux x86-64 artifact.
+6. Run a dry-run that changes no runtime state.
+7. Run the live deployment with environment-specific approval.
+8. Verify the running artifact and checkpoint state.
+9. Append and verify an exact-ID canary.
+10. Capture evidence and execute environment-specific cleanup.
 
-Every failure or operator abort enters the same cleanup path:
+## Iteration 1: Local Mac Mini Targets
 
-- stop `snap-log-forwarder-staging`;
-- verify it stopped;
-- stop `titan-compiler-vm`;
-- verify the VM is `TERMINATED`;
-- report the failing stage.
+The Mac implementation should expose small Make targets for independent use:
 
-There is no old-binary restore. Cleanup must not be replaced with deployment
-rollback, evidence upload, or lease release.
+- Host and tool preflight.
+- Staging preflight.
+- Staging dry-run.
+- Staging live deploy.
+- Staging canary and checkpoint verification.
+- Staging rollback drill.
+- Production preflight.
+- Production dry-run.
+- Production live deploy.
+- Production canary and checkpoint verification.
 
-## Checkpoint Acceptance
+The exact target names are implementation details; all targets must accept an
+explicit SHA and environment rather than silently resolving a branch.
 
-Pre-canary and post-canary metadata must identify the checkpoint file's state.
-The canary is successful only when both gates pass:
+The staging mini targets should compose into one Mac staging target. The
+production mini targets should compose into one Mac production target.
 
-- Cloud Logging contains the exact unique canary ID; and
-- post-canary metadata is non-empty and different from pre-canary metadata.
+The local implementation may use a Linux VM to build and test. It must not
+attempt to deploy the Mac artifact. A prebuilt Linux x86-64 artifact is allowed
+only if the artifact, SHA, architecture, and checksum are validated.
 
-Missing, `unavailable`, empty, or unchanged checkpoint metadata is failure.
+## Iteration 1: Staging Flow
+
+1. Confirm that `titan-compiler-vm` is available and the staging contract passes
+   preflight.
+2. Pin and record one exact full SHA.
+3. Build/test or validate a Linux x86-64 release artifact.
+4. Run staging dry-run.
+5. Run the live staging deployment.
+6. Verify the running process matches the artifact.
+7. Capture pre-canary checkpoint metadata.
+8. Append a unique canary record.
+9. Observe the exact ID in Cloud Logging within five minutes.
+10. Require post-canary checkpoint metadata to be populated and changed.
+11. Execute the forced health-failure rollback drill.
+12. Verify forwarding resumes after recovery.
+13. Stop the staging service and VM, then verify `TERMINATED`.
+
+## Iteration 1: Production Flow
+
+Production begins only after:
+
+- staging acceptance passes;
+- migration approval is explicit and separate;
+- the production runtime contract is backed up and validated;
+- production migration dry-run/preflight passes; and
+- the live production approval is explicit.
+
+The production flow is otherwise the same: exact SHA, verified artifact,
+preflight, dry-run, live deployment, process digest, canary, checkpoint
+advancement, evidence, and VM-running verification.
+
+The production VM must remain running. Only the service lifecycle is managed.
+
+## Iteration 2: Cloud Shell
+
+Cloud Shell implementation will be isolated in separate scripts and Make targets.
+It may reuse repository helpers only after the shared behavior is reviewed and
+tested.
+
+Cloud Shell-specific work includes:
+
+- Linux host and tool setup.
+- Operator GCP authentication.
+- IAP tunnel handling.
+- Evidence upload or a documented approved alternative.
+- Cloud Shell setup/bootstrap.
+- VM lifecycle and reservation behavior only if the approved MVP requires them.
+
+The Cloud Shell mini targets must expose the same stages as the Mac mini targets:
+preflight, artifact preparation, dry-run, live deploy, canary/checkpoint
+verification, drill, and cleanup.
+
+## Consolidated Commands
+
+After both iterations are proven, the final interface should be:
+
+```text
+make mvp-deploy PLATFORM=mac ENVIRONMENT=staging SHA=<full-merged-sha>
+make mvp-deploy PLATFORM=mac ENVIRONMENT=production SHA=<full-merged-sha>
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-merged-sha>
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=production SHA=<full-merged-sha>
+```
+
+Until the common command exists, platform-specific consolidation targets may
+be used:
+
+```text
+make mvp-mac-staging SHA=<full-merged-sha>
+make mvp-mac-production SHA=<full-merged-sha>
+make mvp-cloud-shell-staging SHA=<full-merged-sha>
+make mvp-cloud-shell-production SHA=<full-merged-sha>
+```
+
+## Failure and Cleanup
+
+Staging and production must define separate cleanup behavior:
+
+- Staging failure: stop the service, stop the VM, confirm `TERMINATED`, and
+  retain unresolved evidence or reservation state for operator reconciliation.
+- Production failure: leave the VM running, use existing installer rollback
+  semantics where applicable, and preserve evidence for investigation.
+
+Ambiguous outcomes are not success. The operator must be given a failing stage,
+durable output, and the exact next reconciliation action.
+
+## Canary and Checkpoint Acceptance
+
+A canary is successful only when both conditions pass:
+
+- the exact unique canary ID is observed in Cloud Logging; and
+- checkpoint metadata is populated and differs between pre- and post-deploy
+  observations.
+
+Log timestamp alone or checkpoint metadata alone is insufficient.
+
+## Refusals
+
+Both platforms must refuse:
+
+- an unknown or abbreviated SHA;
+- an unmerged SHA;
+- a macOS or otherwise non-Linux artifact for live deployment;
+- a mismatched artifact checksum or manifest;
+- direct SSH outside IAP;
+- unknown or incomplete environment targets;
+- live production without explicit approval;
+- mutation after failed preflight or dry-run;
+- uncertain VM cleanup or rollback claims.
 
 ## Alternatives and Tradeoffs
 
-This MVP drops reservation, evidence retention, manifests, and rollback in
-exchange for fewer moving parts and a predictable operator stop. It retains
-the risks of manual SHA selection, manual installation, interrupted commands,
-and a check that depends on the deployed service reading the configured source
-and checkpoint file.
+The Mac-first iteration reduces host ambiguity and proves the MVP before
+Cloud Shell automation. It may require a Linux builder or prebuilt artifact,
+which is an intentional limitation on the Mac. The Cloud Shell iteration adds
+host setup and evidence machinery but should not reintroduce parallel installer
+logic or weaken the shared acceptance gates.
