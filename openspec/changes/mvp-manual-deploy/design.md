@@ -288,6 +288,53 @@ durable output, and the exact next reconciliation action.
 
 ## Canary and Checkpoint Acceptance
 
+The MVP SHALL define canary acceptance as a two-gate operation:
+
+1. exact Cloud Logging record delivery; and
+2. checkpoint progress for the approved watched source.
+
+Immediately after a verified live deploy, the operator SHALL capture the
+checkpoint metadata from `CHECKPOINT_PATH` in the selected EnvironmentFile.
+It SHALL be populated and not `unavailable`.
+
+The MVP SHALL append one unique JSONL record to the first configured watched
+source. The record SHALL include a unique `canary_id` derived from the pinned
+SHA and deployment time. It SHALL append through the deployed service contract;
+it must not write an arbitrary local file or an unrelated log.
+
+Within five minutes, the acceptance command SHALL query the exact environment
+target for:
+
+- project: the selected target project;
+- log: staging `snap-log-forwarder-staging` or production
+  `titan-trader-diagnostics`;
+- source: the approved watched source; and
+- payload: the exact `jsonPayload.canary_id` value.
+
+A newer, unrelated, replayed, or stale record SHALL NOT satisfy the gate.
+No Cloud Logging record, timeout, query error, or ambiguous result is success.
+
+After exact-ID delivery is observed, the MVP SHALL reread the checkpoint file
+and compare it with the pre-deploy capture. The post-deploy value SHALL be
+populated and SHALL differ from the pre-deploy value. For stronger replay
+acceptance, the relevant source offset SHALL reach or pass the canary record's
+end byte when the checkpoint format exposes that offset.
+
+The following are individually insufficient:
+
+- a matching log timestamp;
+- a recent unrelated log;
+- a changed log size or count;
+- checkpoint size or mtime changed for an unrelated reason;
+- pre-deploy or post-deploy checkpoint metadata that is empty or unavailable;
+- unchanged checkpoint metadata.
+
+Both gates must pass. If exact-ID delivery passes but checkpoint progress fails,
+the deploy is unaccepted and follows the environment's cleanup/reconciliation
+path. If the checkpoint passes but no exact ID is observed within five minutes,
+the deploy is unaccepted. Ambiguous Cloud Logging or checkpoint reads must be
+reported as unknown, never as success.
+
 A canary is successful only when both conditions pass:
 
 - the exact unique canary ID is observed in Cloud Logging; and

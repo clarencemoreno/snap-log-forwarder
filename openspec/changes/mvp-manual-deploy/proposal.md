@@ -106,9 +106,11 @@ configuration.
 - Use IAP tunneling for every VM operation.
 - Run read-only preflight before mutation.
 - Run dry-run before live deployment.
-- Require exact-ID Cloud Logging canary delivery.
-- Require real checkpoint metadata to advance between pre-deploy and post-deploy
-  checks.
+- Generate a unique canary ID and require that exact ID in the selected
+  Cloud Logging project/log/source.
+- Poll for the exact ID within five minutes, not for a newer or unrelated record.
+- Capture populated checkpoint metadata before deployment and after canary
+  delivery, and require it to advance. A log or timestamp alone is insufficient.
 - Require proof of the running process digest.
 - Confirm staging cleanup and VM termination; keep production VM running.
 - Preserve evidence and failure output on both success and failure.
