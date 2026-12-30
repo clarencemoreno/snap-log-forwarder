@@ -16,6 +16,8 @@ ENVIRONMENT=""
 CONFIRM_PRODUCTION=0
 DRY_RUN_ONLY=0
 PREFLIGHT_ONLY=0
+PREBUILT_BIN="${PREBUILT_BIN:-}"
+PREBUILT_MANIFEST="${PREBUILT_MANIFEST:-}"
 
 die() {
   echo "cloud-shell-deploy: ERROR cause: $*" >&2
@@ -41,6 +43,10 @@ for production; live production deploys do.
 
 Required for a live deploy:
   SNAP_DEPLOY_EVIDENCE_BUCKET  GCS bucket that receives the audit bundle
+
+For a Mac invoking host, live deploys may provide:
+  PREBUILT_BIN  Linux x86-64 binary built on titan-compiler-vm
+  PREBUILT_MANIFEST  trusted manifest bound to the exact merged SHA
 
 Optional target overrides:
   GCP_PROJECT, GCP_ZONE, STAGING_INSTANCE, PRODUCTION_INSTANCE,
@@ -288,15 +294,26 @@ trap finish EXIT
 # (they exit before the build step), so they may run on any host with
 # gcloud, ssh, and python3 — e.g. a developer Mac.
 if [ "$PREFLIGHT_ONLY" = 0 ] && [ "$DRY_RUN_ONLY" = 0 ]; then
-  [ "$(uname -s)" = "Linux" ] || die "Cloud Shell deployment requires Linux"
-  [ "$(uname -m)" = "x86_64" ] || die "Cloud Shell deployment requires x86_64"
+  if [ -n "$PREBUILT_BIN" ] || [ -n "$PREBUILT_MANIFEST" ]; then
+    [ -n "$PREBUILT_BIN" ] && [ -n "$PREBUILT_MANIFEST" ] \
+      || die "PREBUILT_BIN and PREBUILT_MANIFEST must be provided together"
+  else
+    [ "$(uname -s)" = "Linux" ] || die "live deployment requires Linux or an approved prebuilt Linux artifact"
+    [ "$(uname -m)" = "x86_64" ] || die "live deployment requires x86_64 or an approved prebuilt Linux artifact"
+  fi
   # Cloud Shell setup may install Rust in ~/.cargo/bin before this script starts.
   if [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
-  for command in git cargo rustc gcloud file sha256sum tar mktemp; do
-    command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
-  done
+  if [ -n "$PREBUILT_BIN" ] && [ -n "$PREBUILT_MANIFEST" ]; then
+    for command in git gcloud python3 file sha256sum tar mktemp ssh scp; do
+      command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+    done
+  else
+    for command in git cargo rustc gcloud file sha256sum tar mktemp; do
+      command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
+    done
+  fi
 else
   for command in git gcloud python3 mktemp ssh scp; do
     command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
@@ -571,21 +588,30 @@ fi
 echo "[OK] Remote preflight: state=$REMOTE_STATE signal=$REMOTE_SIGNAL stop-timeout=$REMOTE_TIMEOUT checkpoint=$REMOTE_CHECKPOINT_META"
 
 echo "[2/6] Running tests and building the exact merged SHA..."
-BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/snap-cloud-shell-build.XXXXXXXX")"
-git -C "$REPO_DIR" archive "$FULL_SHA" | tar -x -C "$BUILD_DIR"
-(
-  cd "$BUILD_DIR"
-  cargo test --locked -- --test-threads=1
-  cargo build --locked --release --bin snap-log-forwarder
-)
-echo "[OK] Tests and release build completed"
-PREBUILT_BIN="$BUILD_DIR/target/release/$BINARY_NAME"
-MANIFEST="$BUILD_DIR/manifest.env"
-TESTS_SUMMARY="$BUILD_DIR/tests-summary.txt"
-printf '%s\n' "cargo test --locked -- --test-threads=1: passed" > "$TESTS_SUMMARY"
-TESTS_SUMMARY="$TESTS_SUMMARY" \
-  bash "$BUILD_DIR/deploy/make-build-manifest.sh" \
-  "$PREBUILT_BIN" "$FULL_SHA" --out "$MANIFEST"
+if [ -n "${PREBUILT_BIN:-}" ] && [ -n "${PREBUILT_MANIFEST:-}" ]; then
+  [ -f "$PREBUILT_BIN" ] && [ ! -L "$PREBUILT_BIN" ] \
+    || die "prebuilt artifact is missing or symlinked"
+  [ -f "$PREBUILT_MANIFEST" ] && [ ! -L "$PREBUILT_MANIFEST" ] \
+    || die "prebuilt manifest is missing or symlinked"
+  MANIFEST="$PREBUILT_MANIFEST"
+  echo "[OK] Using compiler-VM prebuilt artifact"
+else
+  BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/snap-cloud-shell-build.XXXXXXXX")"
+  git -C "$REPO_DIR" archive "$FULL_SHA" | tar -x -C "$BUILD_DIR"
+  (
+    cd "$BUILD_DIR"
+    cargo test --locked -- --test-threads=1
+    cargo build --locked --release --bin snap-log-forwarder
+  )
+  echo "[OK] Tests and release build completed"
+  PREBUILT_BIN="$BUILD_DIR/target/release/$BINARY_NAME"
+  MANIFEST="$BUILD_DIR/manifest.env"
+  TESTS_SUMMARY="$BUILD_DIR/tests-summary.txt"
+  printf '%s\n' "cargo test --locked -- --test-threads=1: passed" > "$TESTS_SUMMARY"
+  TESTS_SUMMARY="$TESTS_SUMMARY" \
+    bash "$BUILD_DIR/deploy/make-build-manifest.sh" \
+    "$PREBUILT_BIN" "$FULL_SHA" --out "$MANIFEST"
+fi
 ARTIFACT_SHA256="$(sha256sum "$PREBUILT_BIN" | awk '{print $1}')"
 echo "[OK] Verified-build manifest created: sha256=$ARTIFACT_SHA256"
 
