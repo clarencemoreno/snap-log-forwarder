@@ -12,7 +12,7 @@ authorized by these tasks.
 - [x] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation
       for artifacts built only on `titan-compiler-vm`.
 - [x] 1.5 Define IAP-only VM access and SSH key/user resolution.
-- [ ] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
+- [x] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
 - [ ] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
 - [ ] 1.8 Define production migration and live-deploy approvals as separate gates.
 
