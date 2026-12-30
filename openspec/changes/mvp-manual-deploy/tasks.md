@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 7/63 tasks (11%)**
+
 ## 1. Shared Specification
 
 - [x] 1.1 Define the explicit target map for local-Mac staging and production.
