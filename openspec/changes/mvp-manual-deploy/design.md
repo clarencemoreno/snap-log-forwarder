@@ -40,6 +40,22 @@ All local-Mac scripts and Make targets must reject an unknown environment
 instead of inferring values from another target. VM access must use
 `gcp_iap`; direct SSH outside IAP is not valid for the target map.
 
+## Iteration 2: Cloud Shell Target Map
+
+The Cloud Shell target map SHALL be one explicit data source for the values
+below. It is defined in
+`openspec/changes/mvp-manual-deploy/cloud-shell-target-map.env`.
+
+| Environment | Project | Zone | VM | Service | EnvironmentFile | Install dir | Binary | GCL log |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Staging | `portfolio-manager-485109` | `us-central1-a` | `titan-compiler-vm` | `snap-log-forwarder-staging` | `/etc/default/snap-log-forwarder-staging` | `/opt/snap-staging` | `snap-log-forwarder` | `snap-log-forwarder-staging` |
+| Production | `portfolio-manager-485109` | `us-central1-a` | `portfolio-manager-rust` | `snap-log-forwarder` | `/etc/snap/env` | `/opt/snap` | `snap-log-forwarder` | `titan-trader-diagnostics` |
+
+Cloud Shell scripts must use the same explicit target contract as the Mac
+workflow, but may implement host-specific IAP, evidence, authentication, and
+setup behavior. Unknown environments, incomplete mappings, direct SSH, and
+cross-environment value substitution must be refused.
+
 The Mac implementation should expose small Make targets for independent use:
 
 - Host and tool preflight.

@@ -83,6 +83,12 @@ The machine-readable local-Mac target map is
 target identities and paths, not credentials or EnvironmentFile values. Future
 Mac Make targets must consume this map or preserve these values exactly.
 
+The machine-readable Cloud Shell target map is
+`openspec/changes/mvp-manual-deploy/cloud-shell-target-map.env`. It is separate
+from the Mac map because host setup, evidence handling, and invocation differ.
+It contains the same environment contract values and no credentials or secret
+configuration.
+
 ## Shared Acceptance Rules
 
 - Deploy only a complete SHA already merged into `origin/main`.
