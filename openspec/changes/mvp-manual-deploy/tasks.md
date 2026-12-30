@@ -9,7 +9,8 @@ authorized by these tasks.
 - [x] 1.1 Define the explicit target map for local-Mac staging and production.
 - [x] 1.2 Define the explicit target map for Cloud Shell staging and production.
 - [x] 1.3 Define the exact-SHA provenance gate for every live path.
-- [ ] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation.
+- [ ] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation
+      for artifacts built only on `titan-compiler-vm`.
 - [ ] 1.5 Define IAP-only VM access and SSH key/user resolution.
 - [ ] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
 - [ ] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
@@ -42,7 +43,8 @@ authorized by these tasks.
 ## 4. Iteration 1: Local Mac - Staging Acceptance
 
 - [ ] 4.1 Preflight `titan-compiler-vm` from the Mac.
-- [ ] 4.2 Build or validate the selected merged SHA as Linux x86-64.
+- [ ] 4.2 Build the selected merged SHA on `titan-compiler-vm` and validate it
+      as Linux x86-64.
 - [ ] 4.3 Run staging dry-run with no runtime mutation.
 - [ ] 4.4 Run staging live deployment.
 - [ ] 4.5 Verify process digest and exact canary delivery.

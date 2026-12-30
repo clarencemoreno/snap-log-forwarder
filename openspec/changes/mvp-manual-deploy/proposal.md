@@ -22,8 +22,8 @@ Issue context: #72.
 The local-Mac path will:
 
 - Run from macOS and use IAP tunneling to the runtime VMs.
-- Build Linux x86-64 artifacts using an approved Linux builder, such as
-  `titan-compiler-vm`, rather than attempting to deploy a macOS ARM64 binary.
+- Build Linux x86-64 artifacts only on `titan-compiler-vm`; never attempt to
+  deploy a macOS ARM64 binary or use Lima as the MVP artifact builder.
 - Start with staging, including preflight, SHA selection, dry-run, live
   deployment, canary delivery, checkpoint advancement, rollback drill, and
   cleanup.
