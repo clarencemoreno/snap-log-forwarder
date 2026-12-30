@@ -13,7 +13,7 @@ authorized by these tasks.
       for artifacts built only on `titan-compiler-vm`.
 - [x] 1.5 Define IAP-only VM access and SSH key/user resolution.
 - [x] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
-- [ ] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
+- [x] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
 - [ ] 1.8 Define production migration and live-deploy approvals as separate gates.
 
 ## 2. Iteration 1: Local Mac - Mini Make Targets

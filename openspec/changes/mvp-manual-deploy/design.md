@@ -286,6 +286,75 @@ Staging and production must define separate cleanup behavior:
 Ambiguous outcomes are not success. The operator must be given a failing stage,
 durable output, and the exact next reconciliation action.
 
+## Outcome and Cleanup Contract
+
+Every MVP command SHALL classify its final outcome as one of:
+
+1. **Success:** all required preflight, build, dry-run, deployment, digest,
+   canary, checkpoint, and environment cleanup checks passed.
+2. **Confirmed failure or rollback:** the command has a valid failure marker or
+   verified rollback state and a specific failing stage.
+3. **Ambiguous:** the command lost IAP/SSH, the installer exited without a
+   valid result marker, cleanup could not be confirmed, evidence could not be
+   preserved, or VM/service state could not be determined.
+
+No exit code, marker, or remote output alone establishes success. Success
+requires the complete acceptance set for the selected environment.
+
+The installer result markers are binding for rollback state:
+
+- `rollback=none`: no prior binary swap or rollback was required;
+- `rollback=restored`: an existing binary and prior service state were restored;
+- `rollback=first_install_stopped`: a first install stopped without a prior
+  binary restoration target;
+- `rollback=failed`: rollback itself failed;
+- no valid marker or a lost connection: `rollback=unknown`.
+
+`rollback=unknown` SHALL be treated as ambiguous. The MVP SHALL retain staging
+directories and evidence needed for manual reconciliation and SHALL NOT claim
+the service or binary state is healthy.
+
+### Staging cleanup
+
+For success or confirmed failure, staging cleanup SHALL:
+
+1. stop `snap-log-forwarder-staging`;
+2. verify the systemd ActiveState is inactive;
+3. stop `titan-compiler-vm`;
+4. poll until GCE reports `TERMINATED`;
+5. clear only approved stale termination scheduling if required;
+6. release or retain reservation state according to its exact ownership and
+   verification state.
+
+If VM stop or `TERMINATED` verification fails, cleanup is ambiguous and the
+staging reservation or VM lifecycle state is retained for operator
+reconciliation. A stopped service combined with an unknown VM state is not
+success.
+
+### Production cleanup
+
+The production VM SHALL remain running. Production cleanup SHALL:
+
+- leave `portfolio-manager-rust` in `RUNNING` state;
+- stop and restart only the Snap service when that is the installer contract;
+- preserve evidence and rollback state;
+- never stop or terminate the production VM as deploy cleanup.
+
+If production installer outcome or service state is unknown, the MVP SHALL
+report ambiguous state and leave the VM running. It SHALL not automatically
+stop the VM or attempt ad hoc recovery.
+
+### Abort and operator interruption
+
+An operator interrupt, parent process termination, or signal SHALL enter the
+same cleanup classifier. Pre-mutation aborts shall avoid VM lifecycle changes.
+After mutation starts, cleanup shall report and execute the environment-specific
+stop rules and shall not continue to later deployment stages.
+
+If cleanup itself is interrupted or cannot verify state, the output SHALL report
+the exact stage and retain evidence. It SHALL give the next reconciliation action
+instead of retrying or guessing.
+
 ## Canary and Checkpoint Acceptance
 
 The MVP SHALL define canary acceptance as a two-gate operation:
