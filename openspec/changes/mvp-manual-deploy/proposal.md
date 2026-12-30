@@ -1,64 +1,107 @@
-# Change: MVP Manual Staging Deployment
+# Change: Two-Iteration MVP Deployment
 
 ## Why
 
-The current deployment orchestration is larger than an operator needs for the
-first staging MVP. The remaining known acceptance blocker is canary/checkpoint
-handling: a canary is not sufficient unless the exact record is observed and
-the configured checkpoint advances.
+The repository needs a small, reliable MVP deployment path before adopting the
+larger Cloud Shell orchestration. The first implementation should run from the
+operator's local Mac, prove staging and production contracts independently, and
+preserve the lessons learned for a later Cloud Shell implementation.
 
-This change defines a small manual staging deployment with no automated
-rollback or evidence machinery.
+This change is divided into two iterations:
+
+1. **Iteration 1: local Mac MVP.** Implement and prove a staged, operator-run
+   deployment for both staging and production.
+2. **Iteration 2: Cloud Shell MVP.** Adapt the proven workflow to Google Cloud
+   Shell using separate scripts and Make targets, then consolidate both paths
+   behind a consistent interface.
 
 Issue context: #72.
 
-## What Changes
+## Iteration 1: Local Mac MVP
 
-- Add a local `make mvp` entry point intended to run from macOS.
-- Launch `titan-compiler-vm` in
-  `portfolio-manager-485109/us-central1-a`.
-- Arm a fixed 30-minute VM poweroff timer before deployment work.
-- Pin and record one complete release SHA; do not use a floating branch or
-  "latest" commit.
-- Build and test on the VM in `/tmp/snap-log-forwarder-mvp`.
-- Install and start the staging service with the repository's staging contract:
-  `snap-log-forwarder-staging`, `/opt/snap-staging`, and
-  `/etc/default/snap-log-forwarder-staging`.
-- Run smoke checks, then require exact-ID canary observation and checkpoint
-  advancement within five minutes.
-- Stop the service, stop the VM, and verify both stopped.
-- On every failure or abort, stop the service and VM and report the failing
-  stage. There is no old-binary restore.
+The local-Mac path will:
 
-## Fixed Defaults
+- Run from macOS and use IAP tunneling to the runtime VMs.
+- Build Linux x86-64 artifacts using an approved Linux builder, such as
+  `titan-compiler-vm`, rather than attempting to deploy a macOS ARM64 binary.
+- Start with staging, including preflight, SHA selection, dry-run, live
+  deployment, canary delivery, checkpoint advancement, rollback drill, and
+  cleanup.
+- Deploy to production only after staging passes and explicit operator approval
+  is recorded separately from the deployment approval.
+- Use small Make targets for each operational stage so failures can be isolated.
+- Consolidate the small targets behind one local-Mac MVP entry point.
 
-| Setting | Fixed value |
-| --- | --- |
-| Entry point | `make mvp` |
-| Project | `portfolio-manager-485109` |
-| Zone | `us-central1-a` |
-| VM | `titan-compiler-vm` |
-| Hard cap | 30 minutes |
-| Build folder | `/tmp/snap-log-forwarder-mvp` |
-| Staging service | `snap-log-forwarder-staging` |
-| Staging EnvironmentFile | `/etc/default/snap-log-forwarder-staging` |
-| Staging install directory | `/opt/snap-staging` |
-| Canary timeout | 5 minutes |
+The local-Mac MVP must not weaken deployment refusal gates: exact merged SHA,
+target environment, Linux x86-64 artifact, IAP route, service contract,
+checkpoint, and environment-specific approval remain mandatory.
 
-The staging service, EnvironmentFile, and install directory are the repository's
-current staging values and take precedence over draft production-style values.
+## Iteration 2: Cloud Shell MVP
+
+The Cloud Shell path will be implemented after the local-Mac MVP succeeds. It
+will:
+
+- Use separate Cloud Shell setup, orchestration, and evidence files.
+- Reuse the proven local-Mac acceptance rules rather than copying legacy scripts
+  wholesale.
+- Provide small Make targets for the same operational stages.
+- Consolidate the small targets behind one Cloud Shell MVP entry point.
+- Eventually use the same public Make command shape as the local-Mac path,
+  selected by an explicit platform or host mode.
+
+## Consolidation Goal
+
+The implementation phases should end in mini Make commands that compose into
+one MVP deployment command for each host, and then into one common Make command
+interface:
+
+```text
+make mvp-deploy PLATFORM=mac ENVIRONMENT=staging SHA=<full-merged-sha>
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-merged-sha>
+```
+
+The exact command names may be refined during implementation, but they must
+remain explicit, documented, testable, and free of floating branch or "latest"
+resolution.
+
+## Fixed Environment Targets
+
+| Setting | Staging | Production |
+| --- | --- | --- |
+| Project | `portfolio-manager-485109` | `portfolio-manager-485109` |
+| Zone | `us-central1-a` | `us-central1-a` |
+| VM | `titan-compiler-vm` | `portfolio-manager-rust` |
+| Service | `snap-log-forwarder-staging` | `snap-log-forwarder` |
+| EnvironmentFile | `/etc/default/snap-log-forwarder-staging` | `/etc/snap/env` |
+| Install directory | `/opt/snap-staging` | `/opt/snap` |
+| Canary timeout | 5 minutes | 5 minutes |
+
+## Shared Acceptance Rules
+
+- Deploy only a complete SHA already merged into `origin/main`.
+- Verify the artifact is Linux x86-64 and bound to the exact SHA.
+- Use IAP tunneling for every VM operation.
+- Run read-only preflight before mutation.
+- Run dry-run before live deployment.
+- Require exact-ID Cloud Logging canary delivery.
+- Require real checkpoint metadata to advance between pre-deploy and post-deploy
+  checks.
+- Require proof of the running process digest.
+- Confirm staging cleanup and VM termination; keep production VM running.
+- Preserve evidence and failure output on both success and failure.
+- Never print or commit credential material.
 
 ## Explicitly Out of Scope
 
-- VM reservation or lease ownership
-- Evidence-bucket upload
-- Prebuilt artifact manifests
-- Automatic old-binary restore or rollback
-- Parallel deployment orchestration
-- CI-triggered deployment
+- CI-triggered deployment.
+- Unattended production deployment.
+- Parallel deployment orchestration.
+- VM creation.
+- Secret creation or secret value storage.
+- Automatic code changes or speculative architecture work.
 
 ## Impact
 
-This proposal requires a future implementation of `make mvp`; it does not
-implement deployment code, scripts, Makefile entries, or application behavior
-in this change.
+This proposal documents a two-iteration implementation plan. It does not implement
+deployment code, Makefile entries, scripts, or application behavior in this
+change.
