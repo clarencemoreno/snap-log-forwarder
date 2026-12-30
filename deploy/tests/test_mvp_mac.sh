@@ -80,6 +80,14 @@ for entry in staging-live staging-drill staging; do
   fi
 done
 
+check_failure "ENVIRONMENT must be staging or production" \
+  "dispatcher rejects unknown environment" \
+  "$SCRIPT" deploy unknown 1111111111111111111111111111111111111111
+
+check_failure "production MVP not enabled" \
+  "dispatcher refuses production before later mini targets exist" \
+  env LIVE=0 "$SCRIPT" deploy production 1111111111111111111111111111111111111111
+
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL test-mvp-mac: $FAILS failed, $PASS passed" >&2
   exit 1
