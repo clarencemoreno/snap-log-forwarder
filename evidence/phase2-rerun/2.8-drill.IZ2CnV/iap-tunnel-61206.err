@@ -1,0 +1,11 @@
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+ERROR: [0] Error during local connection to [('127.0.0.1', 61211)]: [Errno 54] Connection reset by peer
+Traceback (most recent call last):
+  File "/Users/clycesbon/google-cloud-sdk/lib/googlecloudsdk/command_lib/compute/iap_tunnel.py", line 814, in RunReceiveLocalData
+    data = conn.recv(utils.SUBPROTOCOL_MAX_DATA_FRAME_SIZE)
+ConnectionResetError: [Errno 54] Connection reset by peer

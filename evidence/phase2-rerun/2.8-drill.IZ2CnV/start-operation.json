@@ -1,0 +1,16 @@
+{
+  "endTime": "2026-12-30T09:20:43.152-08:00",
+  "id": "999737629276144525",
+  "insertTime": "2026-12-30T09:20:34.229-08:00",
+  "kind": "compute#operation",
+  "name": "operation-1798651233939-663dd1fdfb10f-904b7eee-e80615c4",
+  "operationType": "start",
+  "progress": 100,
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/operations/operation-1798651233939-663dd1fdfb10f-904b7eee-e80615c4",
+  "startTime": "2026-12-30T09:20:34.253-08:00",
+  "status": "DONE",
+  "targetId": "59846150365999285",
+  "targetLink": "https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/instances/titan-compiler-vm",
+  "user": "clydemoreno@gmail.com",
+  "zone": "https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a"
+}

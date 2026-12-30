@@ -1,0 +1,42 @@
+2026-12-30T17:23:45Z SHA db707d5e7470da28e127b80248e31359e85f3b8f verified on origin/main
+2026-12-30T17:23:45Z PREBUILT_BIN mode: local build and tests SKIPPED; artifact=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/snap-live-4.qh01MhdY/snap-log-forwarder manifest=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/snap-live-4.qh01MhdY/manifest.env sha256=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+2026-12-30T17:23:45Z binary sha256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+ERROR: [0] Error during local connection to [('127.0.0.1', 61313)]: [Errno 54] Connection reset by peer
+Traceback (most recent call last):
+  File "/Users/clycesbon/google-cloud-sdk/lib/googlecloudsdk/command_lib/compute/iap_tunnel.py", line 814, in RunReceiveLocalData
+    data = conn.recv(utils.SUBPROTOCOL_MAX_DATA_FRAME_SIZE)
+ConnectionResetError: [Errno 54] Connection reset by peer
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+install: rollback complete; previous binary restored and service verified active
+INSTALL_RESULT rollback=restored
+install: health check failed for sha=db707d5e7470da28e127b80248e31359e85f3b8f
+2026-12-30T17:24:29Z deploy FAILED stage=install sha=db707d5e7470da28e127b80248e31359e85f3b8f checksum=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c operator=clycesbon rollback=restored
