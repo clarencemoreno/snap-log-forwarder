@@ -57,6 +57,47 @@ For a live or dry-run command, all build and transfer metadata must carry the
 same pinned SHA. Mismatches between the requested SHA, repository commit,
 artifact manifest, and running process are fail-closed.
 
+## Compiler-VM Artifact Contract
+
+The compiler VM SHALL be the only host that performs the MVP release build.
+The invoking Mac or Cloud Shell host SHALL not cross-build or deploy a local
+macOS artifact.
+
+For each build:
+
+1. Use the pinned merged SHA from the exact-SHA provenance gate.
+2. Create a clean build directory on `titan-compiler-vm`.
+3. Fetch the pinned source into the clean directory without depending on a
+   floating branch or local workspace changes.
+4. Run `cargo test --locked -- --test-threads=1`.
+5. Build the release binary for Linux x86-64.
+6. Emit a trusted build manifest on the compiler VM, recording the full
+   `GIT_SHA`, 64-hex `ARTIFACT_SHA256`, `ARCH=x86-64`, `OS=Linux`, Rust/Cargo
+   versions, builder identity, build time, test result, and build timing.
+
+The artifact and manifest SHALL be transferred to the invoking host only after
+the compiler-VM checks pass. The transferred artifact SHALL be copied into a
+private, mode-restricted snapshot on the invoking host. The original artifact
+and manifest paths are not reopened after snapshot creation.
+
+Before transfer and after snapshot creation, validation SHALL require:
+
+- the manifest is a regular file and not a symlink;
+- the artifact is a regular file and not a symlink;
+- the manifest has no duplicate or unknown keys;
+- `GIT_SHA` is a full 40-hex SHA matching the pinned deployment SHA;
+- `ARTIFACT_SHA256` is a 64-hex SHA matching the snapshot's SHA-256;
+- `ARCH=x86-64` and `OS=Linux`;
+- the artifact identifies as an ELF 64-bit x86-64 executable;
+- raw ELF fields identify `ET_EXEC`, or `ET_DYN` with a `PT_INTERP` segment;
+- relocatable objects, shared libraries, Mach-O binaries, and other formats
+  are refused.
+
+The artifact is not deployable until the invoking host verifies the snapshot
+and the deploy target verifies the same digest at runtime. A mismatched digest,
+manifest, architecture, ELF type, or SHA is fail-closed and prevents transfer,
+dry-run, or live deployment.
+
 ## Iteration 1: Local Mac Mini Targets
 
 The local-Mac target map SHALL be one explicit data source for the values below.
@@ -121,7 +162,7 @@ not attempt to deploy the Mac artifact or obtain a Linux artifact from Lima.
 1. Confirm that `titan-compiler-vm` is available and the staging contract passes
    preflight.
 2. Pin and record one exact full SHA.
-3. Build/test or validate a Linux x86-64 release artifact.
+3. Build and test a Linux x86-64 release artifact on `titan-compiler-vm`.
 4. Run staging dry-run.
 5. Run the live staging deployment.
 6. Verify the running process matches the artifact.
@@ -228,7 +269,7 @@ Both platforms must refuse:
 ## Alternatives and Tradeoffs
 
 The Mac-first iteration reduces host ambiguity and proves the MVP before
-Cloud Shell automation. It may require a Linux builder or prebuilt artifact,
-which is an intentional limitation on the Mac. The Cloud Shell iteration adds
-host setup and evidence machinery but should not reintroduce parallel installer
-logic or weaken the shared acceptance gates.
+Cloud Shell automation. The Mac is only the invoking host; `titan-compiler-vm`
+is the required Linux builder. This is an intentional limitation on the Mac.
+The Cloud Shell iteration adds host setup and evidence machinery but should not
+reintroduce parallel installer logic or weaken the shared acceptance gates.

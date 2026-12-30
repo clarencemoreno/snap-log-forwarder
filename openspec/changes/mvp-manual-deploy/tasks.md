@@ -9,7 +9,7 @@ authorized by these tasks.
 - [x] 1.1 Define the explicit target map for local-Mac staging and production.
 - [x] 1.2 Define the explicit target map for Cloud Shell staging and production.
 - [x] 1.3 Define the exact-SHA provenance gate for every live path.
-- [ ] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation
+- [x] 1.4 Define Linux x86-64 artifact, checksum, manifest, and ELF validation
       for artifacts built only on `titan-compiler-vm`.
 - [ ] 1.5 Define IAP-only VM access and SSH key/user resolution.
 - [ ] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.

@@ -96,7 +96,10 @@ configuration.
   branch, tag, workspace, and floating `origin/main` resolution is refused.
 - The exact SHA must pass provenance verification before preflight, artifact
   creation, dry-run, or live deployment.
-- Verify the artifact is Linux x86-64 and bound to the exact SHA.
+- Build the artifact only on `titan-compiler-vm`, test it there, and verify it
+  as a Linux x86-64 ELF artifact bound to the exact SHA.
+- Validate the SHA-256 checksum and a trusted manifest before transfer or
+  deployment. Revalidate an immutable local snapshot after transfer.
 - Use IAP tunneling for every VM operation.
 - Run read-only preflight before mutation.
 - Run dry-run before live deployment.
