@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 11/63 tasks (17%)**
+
 ## 1. Shared Specification
 
 - [x] 1.1 Define the explicit target map for local-Mac staging and production.
@@ -14,13 +16,13 @@ authorized by these tasks.
 - [x] 1.5 Define IAP-only VM access and SSH key/user resolution.
 - [x] 1.6 Define exact-ID canary and checkpoint advancement acceptance gates.
 - [x] 1.7 Define success, failure, ambiguous, and abort cleanup semantics.
-- [ ] 1.8 Define production migration and live-deploy approvals as separate gates.
+- [x] 1.8 Define production migration and live-deploy approvals as separate gates.
 
 ## 2. Iteration 1: Local Mac - Mini Make Targets
 
-- [ ] 2.1 Add a local-Mac host/tool preflight target.
-- [ ] 2.2 Add a staging preflight target.
-- [ ] 2.3 Add a staging dry-run target.
+- [x] 2.1 Add a local-Mac host/tool preflight target.
+- [x] 2.2 Add a staging preflight target.
+- [x] 2.3 Add a staging dry-run target.
 - [ ] 2.4 Add a staging live-deploy target.
 - [ ] 2.5 Add a staging process-digest and canary/checkpoint verification target.
 - [ ] 2.6 Add a staging forced-health-failure rollback drill target.

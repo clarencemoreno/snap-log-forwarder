@@ -32,6 +32,8 @@ The local-Mac path will:
   cleanup.
 - Deploy to production only after staging passes and explicit operator approval
   is recorded separately from the deployment approval.
+- Require two production decisions: migration approval first, live-deploy
+  approval second. Neither approval implies the other.
 - Use small Make targets for each operational stage so failures can be isolated.
 - Consolidate the small targets behind one local-Mac MVP entry point.
 

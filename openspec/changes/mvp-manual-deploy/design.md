@@ -218,6 +218,22 @@ not attempt to deploy the Mac artifact or obtain a Linux artifact from Lima.
 12. Verify forwarding resumes after recovery.
 13. Stop the staging service and VM, then verify `TERMINATED`.
 
+## Production Approval Gates
+
+Production SHALL require two independent, recorded decisions:
+
+1. **Migration approval:** authorizes backup and migration of the legacy unit
+   and EnvironmentFile on `portfolio-manager-rust`.
+2. **Live-deploy approval:** authorizes the transaction that swaps and starts
+   the approved Linux artifact after migration and dry-run succeed.
+
+Migration approval does not authorize a live deploy. Live-deploy approval does
+not authorize migration before migration preflight and backup complete.
+
+Both approvals SHALL identify the exact merged SHA, target VM, timestamp,
+approving operator, and evidence or decision record. Staging acceptance is a
+prerequisite for requesting either production approval.
+
 ## Iteration 1: Production Flow
 
 Production begins only after:
