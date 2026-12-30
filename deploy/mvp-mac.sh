@@ -258,6 +258,7 @@ build_prebuilt_artifact() {
 
   read -r -d '' build_script <<'EOF' || true
 set -euo pipefail
+  export PATH="$HOME/.cargo/bin:$PATH"
 sha="$1"
 dir="/tmp/snap-mvp-artifact-$sha"
 rm -rf "$dir"
