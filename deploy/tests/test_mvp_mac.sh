@@ -70,6 +70,16 @@ check_failure "staging-preflight" \
   "unknown subcommand does not execute" \
   "$SCRIPT" staging-preflight-bad
 
+"$SCRIPT" --help >"$WORK/help.out" 2>&1 || true
+for entry in staging-live staging-drill staging; do
+  if grep -Fq "$entry" "$WORK/help.out"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL help missing $entry" >&2
+    FAILS=$((FAILS + 1))
+  fi
+done
+
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL test-mvp-mac: $FAILS failed, $PASS passed" >&2
   exit 1

@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 15/63 tasks (23%)**
+
 **Completion: 11/63 tasks (17%)**
 
 ## 1. Shared Specification
@@ -23,9 +25,9 @@ authorized by these tasks.
 - [x] 2.1 Add a local-Mac host/tool preflight target.
 - [x] 2.2 Add a staging preflight target.
 - [x] 2.3 Add a staging dry-run target.
-- [ ] 2.4 Add a staging live-deploy target.
-- [ ] 2.5 Add a staging process-digest and canary/checkpoint verification target.
-- [ ] 2.6 Add a staging forced-health-failure rollback drill target.
+- [x] 2.4 Add a staging live-deploy target.
+- [x] 2.5 Add a staging process-digest and canary/checkpoint verification target.
+- [x] 2.6 Add a staging forced-health-failure rollback drill target.
 - [ ] 2.7 Add a production preflight target.
 - [ ] 2.8 Add a production migration/dry-run target.
 - [ ] 2.9 Add a production live-deploy target.
@@ -34,7 +36,7 @@ authorized by these tasks.
 
 ## 3. Iteration 1: Local Mac - Consolidation
 
-- [ ] 3.1 Compose the staging mini targets into `mvp-mac-staging`.
+- [x] 3.1 Compose the staging mini targets into `mvp-mac-staging`.
 - [ ] 3.2 Compose the production mini targets into `mvp-mac-production`.
 - [ ] 3.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=mac`.
 - [ ] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.

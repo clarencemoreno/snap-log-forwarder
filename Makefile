@@ -1,4 +1,4 @@
-.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run
+.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run mvp-mac-staging-live mvp-mac-staging-drill mvp-mac-staging
 
 # One-line operator commands (Cloud Shell). Defaults live here / in the
 # scripts: project, zone, instances, evidence bucket, reservation-helper
@@ -17,6 +17,9 @@ help:
 	@echo "make mvp-mac-host-preflight    # verify local Mac tools and IAP SSH prerequisites"
 	@echo "make mvp-mac-staging-preflight SHA=<40-hex> # read-only staging contract check"
 	@echo "make mvp-mac-staging-dry-run SHA=<40-hex>   # read-only staging dry-run"
+	@echo "make mvp-mac-staging-live SHA=<40-hex>     # live staging MVP deploy"
+	@echo "make mvp-mac-staging-drill SHA=<40-hex>    # staged forced-health-failure drill"
+	@echo "make mvp-mac-staging SHA=<40-hex>          # preflight + dry-run + live staging"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -104,6 +107,18 @@ mvp-mac-staging-preflight:
 mvp-mac-staging-dry-run:
 	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging-dry-run SHA=<40-hex>" >&2; exit 2; }
 	@deploy/mvp-mac.sh staging-dry-run "$(SHA)"
+
+mvp-mac-staging-live:
+	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging-live SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-mac.sh staging-live "$(SHA)"
+
+mvp-mac-staging-drill:
+	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging-drill SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-mac.sh staging-drill "$(SHA)"
+
+mvp-mac-staging:
+	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-mac.sh staging "$(SHA)"
 
 build-release:
 	cargo build --release --bin snap-log-forwarder
