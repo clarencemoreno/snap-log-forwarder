@@ -22,6 +22,9 @@ Issue context: #72.
 The local-Mac path will:
 
 - Run from macOS and use IAP tunneling to the runtime VMs.
+- Use plain SSH and SCP through a local IAP tunnel only. Never use
+  `gcloud compute ssh` or `gcloud compute scp`, because those commands can
+  publish keys or mutate project metadata.
 - Build Linux x86-64 artifacts only on `titan-compiler-vm`; never attempt to
   deploy a macOS ARM64 binary or use Lima as the MVP artifact builder.
 - Start with staging, including preflight, SHA selection, dry-run, live
