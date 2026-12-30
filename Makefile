@@ -1,4 +1,4 @@
-.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap
+.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run
 
 # One-line operator commands (Cloud Shell). Defaults live here / in the
 # scripts: project, zone, instances, evidence bucket, reservation-helper
@@ -14,6 +14,9 @@ help:
 	@echo "make phase2-all                # Phase 2 evidence re-run sequence"
 	@echo "make cold-start                # 2.9: reserve/start/lock/preflight/stop/release"
 	@echo "make deploy-lint               # lint deploy scripts"
+	@echo "make mvp-mac-host-preflight    # verify local Mac tools and IAP SSH prerequisites"
+	@echo "make mvp-mac-staging-preflight SHA=<40-hex> # read-only staging contract check"
+	@echo "make mvp-mac-staging-dry-run SHA=<40-hex>   # read-only staging dry-run"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -43,6 +46,9 @@ test-deploy-integration:
 # Cloud Shell wrapper harness (stubbed gcloud/cargo; no VM mutation).
 test-cloud-shell-deploy: deploy-lint
 	bash deploy/tests/test_cloud_shell_deploy.sh
+
+test-mvp-mac: deploy-lint
+	bash deploy/tests/test_mvp_mac.sh
 
 # 2.8 drill harness (stubbed gcloud/ssh/reservation helper; no VM access).
 test-drill:
@@ -87,6 +93,17 @@ deploy-lint: bootstrap
 # automatically; gcloud is expected to be provided by Cloud Shell.
 cloud-shell-setup:
 	deploy/setup-cloud-shell.sh --force
+
+mvp-mac-host-preflight:
+	@deploy/mvp-mac.sh host-preflight
+
+mvp-mac-staging-preflight:
+	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging-preflight SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-mac.sh staging-preflight "$(SHA)"
+
+mvp-mac-staging-dry-run:
+	@test -n "$(SHA)" || { echo "usage: make mvp-mac-staging-dry-run SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-mac.sh staging-dry-run "$(SHA)"
 
 build-release:
 	cargo build --release --bin snap-log-forwarder
