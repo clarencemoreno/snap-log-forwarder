@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 23/63 tasks (37%)**
+
 **Completion: 20/63 tasks (32%)**
 
 **Completion: 15/63 tasks (23%)**
@@ -73,13 +75,13 @@ authorized by these tasks.
 
 ## 6. Iteration 2: Cloud Shell - Separate Implementation
 
-- [ ] 6.1 Add separate Cloud Shell setup/documentation files.
-- [ ] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
+- [x] 6.1 Add separate Cloud Shell setup/documentation files.
+- [x] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
 - [ ] 6.3 Add separate staging mini targets for IAP and evidence handling.
 - [ ] 6.4 Add separate production mini targets and approval gates.
 - [ ] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
   only through explicit shared helpers or documented contracts.
-- [ ] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
+- [x] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
 - [ ] 6.7 Repeat staging acceptance before Cloud Shell production work.
 
 ## 7. Iteration 2: Cloud Shell - Consolidation
