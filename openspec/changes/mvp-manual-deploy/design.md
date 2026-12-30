@@ -25,6 +25,38 @@ Both platforms use the same stage order:
 9. Append and verify an exact-ID canary.
 10. Capture evidence and execute environment-specific cleanup.
 
+## Exact-SHA Provenance Gate
+
+The exact-SHA gate is shared by Mac and Cloud Shell paths and SHALL run before
+host preflight, VM mutation, artifact creation, dry-run, or live deployment.
+
+The gate requires:
+
+1. A complete lowercase or uppercase 40-hex commit SHA supplied explicitly.
+2. A fresh `git fetch --prune origin` from the invoking host.
+3. Confirmation that the SHA resolves to a commit object.
+4. Confirmation that the commit is an ancestor of `origin/main`.
+5. Recording of the resolved 40-hex SHA and `origin/main` head in evidence.
+6. Reuse of only that resolved SHA for build selection, manifest binding,
+   dry-run, live deployment, and verification.
+
+The invoking host must not silently substitute `HEAD`, `main`, `origin/main`,
+a tag, a branch name, or an abbreviated SHA. A SHA that is unknown, malformed,
+not a commit, unmerged, or changed between stages is refused. A second
+`origin/main` fetch must not change the pinned SHA after the gate succeeds.
+
+The gate applies to preflight and dry-run even though those modes do not
+install a binary. This prevents a preview or evidence run from validating a
+different revision than the one later deployed.
+
+Refusal must occur before any VM lifecycle, service, binary, configuration,
+reservation, evidence-upload, or other runtime mutation. The output must state
+the failing validation rule and resolved values only; it must not print secrets.
+
+For a live or dry-run command, all build and transfer metadata must carry the
+same pinned SHA. Mismatches between the requested SHA, repository commit,
+artifact manifest, and running process are fail-closed.
+
 ## Iteration 1: Local Mac Mini Targets
 
 The local-Mac target map SHALL be one explicit data source for the values below.
