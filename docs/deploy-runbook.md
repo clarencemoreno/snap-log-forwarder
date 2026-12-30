@@ -429,6 +429,16 @@ Live staging uses the shared Titan-Infra compiler VM reservation. Set
 `scripts/compiler_vm_reservation.py` after its Terraform-managed private
 lock bucket and caller permissions have been approved and provisioned.
 
+Preferred local checkouts:
+
+- `/Users/clycesbon/code/projects/titan-infra-main` — the Git repository.
+- A checkout of `clarencemoreno/titan-infra` with
+  `scripts/compiler_vm_reservation.py` present at `origin/main`.
+
+`/Users/clycesbon/code/projects/titan-infra` is only a container in the current
+environment and is not guaranteed to be a Git checkout. Do not interpret a
+missing helper there as a deleted file; fetch/checkout `origin/main` first.
+
 ```bash
 COMPILER_VM_RESERVATION_HELPER=/path/to/titan-infra/scripts/compiler_vm_reservation.py \
   make deploy-cloud-shell-staging-main

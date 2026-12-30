@@ -384,15 +384,12 @@ git diff --quiet && git diff --cached --quiet \
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
   || die "HEAD is not origin/main (drill deploys only merged main)" "git fetch origin && git checkout main && git pull, then re-run make drill"
 if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
-  for _candidate in \
-    "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
-    "$HOME/code/titan-infra/scripts/compiler_vm_reservation.py" \
-    "$HOME/projects/titan-infra/scripts/compiler_vm_reservation.py"; do
-    [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
-  done
+  COMPILER_VM_RESERVATION_HELPER="$(
+    bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve-titan-infra-helper.sh" 2>/dev/null
+  )" || COMPILER_VM_RESERVATION_HELPER=""
 fi
 if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ] || [ ! -f "$COMPILER_VM_RESERVATION_HELPER" ]; then
-  die "COMPILER_VM_RESERVATION_HELPER not found (missing env: COMPILER_VM_RESERVATION_HELPER; searched \$HOME/titan-infra, \$HOME/code/titan-infra, \$HOME/projects/titan-infra for scripts/compiler_vm_reservation.py; value='${COMPILER_VM_RESERVATION_HELPER:-<unset>}')" "clone Titan-Infra (e.g. \$HOME/code/titan-infra) or export COMPILER_VM_RESERVATION_HELPER=/path/to/Titan-Infra/scripts/compiler_vm_reservation.py, then re-run make drill"
+  die "COMPILER_VM_RESERVATION_HELPER not found (missing env: COMPILER_VM_RESERVATION_HELPER; searched \$HOME/code/projects/titan-infra-main, \$HOME/code/projects/titan-infra, and common Titan-Infra locations for scripts/compiler_vm_reservation.py; value='${COMPILER_VM_RESERVATION_HELPER:-<unset>}')" "fetch/checkout titan-infra origin/main (helper: scripts/compiler_vm_reservation.py), or export COMPILER_VM_RESERVATION_HELPER=/path/to/compiler_vm_reservation.py, then re-run make drill"
 fi
 VM_STATUS="$(gcloud compute instances describe "$TARGET_INSTANCE" \
   --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format='value(status)' 2>/dev/null || true)"

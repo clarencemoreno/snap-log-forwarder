@@ -24,6 +24,14 @@ authoritative task list see
 
 ## The reservation helper
 
+The helper is `scripts/compiler_vm_reservation.py` in the
+`clarencemoreno/titan-infra` repository. It is not removed by current
+snap-log-forwarder releases.
+
+The authoritative local checkout is `/Users/clycesbon/code/projects/titan-infra-main`
+when present; `/Users/clycesbon/code/projects/titan-infra` is not guaranteed
+to be a Git checkout or to match `origin/main`.
+
 Mutating staging work runs inside an owned reservation session
 (Titan-Infra `compiler_vm_reservation.py`, PR #25). The helper is
 auto-detected from common Titan-Infra checkout locations; an
