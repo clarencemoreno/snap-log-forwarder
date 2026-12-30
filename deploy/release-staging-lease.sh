@@ -28,16 +28,9 @@ die() { log "ERROR: $*"; exit 2; }
 
 # --- Step 1: resolve helper ---------------------------------------------
 if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
-  for _candidate in \
-      "$HOME/titan-infra/scripts/compiler_vm_reservation.py" \
-      "$HOME/code/projects/titan-infra/scripts/compiler_vm_reservation.py" \
-      "$HOME/code/titan-infra/scripts/compiler_vm_reservation.py" \
-      "$HOME/Titan-Infra/scripts/compiler_vm_reservation.py"; do
-    [ -f "$_candidate" ] && { COMPILER_VM_RESERVATION_HELPER="$_candidate"; break; }
-  done
-  if [ -z "${COMPILER_VM_RESERVATION_HELPER:-}" ]; then
-    COMPILER_VM_RESERVATION_HELPER="$(find "$HOME" -maxdepth 4 -name compiler_vm_reservation.py -path '*titan-infra*' 2>/dev/null | head -1 || true)"
-  fi
+  COMPILER_VM_RESERVATION_HELPER="$(
+    bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve-titan-infra-helper.sh" 2>/dev/null
+  )" || COMPILER_VM_RESERVATION_HELPER=""
 fi
 [ -n "${COMPILER_VM_RESERVATION_HELPER:-}" ] && [ -f "$COMPILER_VM_RESERVATION_HELPER" ] \
   || die "COMPILER_VM_RESERVATION_HELPER not found; clone Titan-Infra first"
