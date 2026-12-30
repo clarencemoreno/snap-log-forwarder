@@ -92,6 +92,10 @@ configuration.
 ## Shared Acceptance Rules
 
 - Deploy only a complete SHA already merged into `origin/main`.
+- Every live path must resolve exactly one full 40-hex commit SHA; abbreviated,
+  branch, tag, workspace, and floating `origin/main` resolution is refused.
+- The exact SHA must pass provenance verification before preflight, artifact
+  creation, dry-run, or live deployment.
 - Verify the artifact is Linux x86-64 and bound to the exact SHA.
 - Use IAP tunneling for every VM operation.
 - Run read-only preflight before mutation.
