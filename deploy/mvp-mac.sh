@@ -27,6 +27,8 @@ Usage:
   deploy/mvp-mac.sh staging-live SHA=<40-hex>
   deploy/mvp-mac.sh staging-drill SHA=<40-hex>
   deploy/mvp-mac.sh staging SHA=<40-hex>
+  deploy/mvp-mac.sh deploy ENVIRONMENT=<staging|production> SHA=<40-hex> [LIVE=1]
+  deploy/mvp-mac.sh cleanup-status ENVIRONMENT=<staging|production>
 EOF
 }
 
@@ -132,6 +134,49 @@ staging_all() {
   staging_readonly --preflight-only "$sha"
   staging_readonly --dry-run-only "$sha"
   staging_live "$sha"
+}
+
+cleanup_status() {
+  local environment="${1:-}"
+  case "$environment" in
+    staging)
+      host_preflight
+      gcloud compute instances describe "$MVP_STAGING_VM" \
+        --project="$MVP_PROJECT" --zone="$MVP_ZONE" \
+        --format='value(status)'
+      ;;
+    production)
+      host_preflight
+      gcloud compute instances describe "$MVP_PRODUCTION_VM" \
+        --project="$MVP_PROJECT" --zone="$MVP_ZONE" \
+        --format='value(status)'
+      ;;
+    *)
+      die "ENVIRONMENT must be staging or production"
+      ;;
+  esac
+}
+
+mvp_deploy() {
+  local environment="${1:-}"
+  local sha="${2:-}"
+  case "$environment" in
+    staging)
+      staging_readonly --preflight-only "$sha"
+      staging_readonly --dry-run-only "$sha"
+      if [ "${LIVE:-0}" = 1 ]; then
+        staging_live "$sha"
+      else
+        echo "mvp-mac: dry-run-only dispatch complete; live deployment not requested"
+      fi
+      ;;
+    production)
+      die "production MVP not enabled until tasks 2.7-2.10 and staging acceptance pass"
+      ;;
+    *)
+      die "ENVIRONMENT must be staging or production"
+      ;;
+  esac
 }
 
 iap_tunnel_run() {
@@ -261,6 +306,12 @@ case "$1" in
     ;;
   staging)
     staging_all "${2:-}"
+    ;;
+  deploy)
+    mvp_deploy "${2:-}" "${3:-}"
+    ;;
+  cleanup-status)
+    cleanup_status "${2:-}"
     ;;
   -h|--help)
     usage

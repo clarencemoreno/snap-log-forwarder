@@ -4,6 +4,35 @@ This is the operator procedure for the Cloud Shell deploy path (OpenSpec
 changes `compiler-vm-deploy` and `provision-cloud-shell-runtime-contract`). The scripts do the heavy lifting; this runbook
 is what a human does around them.
 
+## Local Mac MVP (no VM launch in this phase)
+
+The local-Mac MVP entry points use IAP and the explicit target map in
+`openspec/changes/mvp-manual-deploy/local-mac-target-map.env`.
+
+Read-only and host checks:
+
+```bash
+make mvp-mac-host-preflight
+make mvp-mac-staging-preflight SHA=<full-40-hex-merged-sha>
+make mvp-mac-staging-dry-run SHA=<full-40-hex-merged-sha>
+make mvp-cleanup-status ENVIRONMENT=staging
+make mvp-cleanup-status ENVIRONMENT=production
+```
+
+These commands do not launch `titan-compiler-vm`. Cleanup status uses read-only
+GCE VM status and does not stop, start, or terminate a VM.
+
+Common staging dispatch:
+
+```bash
+make mvp-deploy PLATFORM=mac ENVIRONMENT=staging SHA=<full-40-hex-merged-sha>
+make mvp-deploy PLATFORM=mac ENVIRONMENT=staging SHA=<full-40-hex-merged-sha> LIVE=1
+```
+
+The default dispatch is read-only preflight plus dry-run. `LIVE=1` requires the
+operator evidence bucket and reaches the live staging path. Production remains
+refused by the dispatcher until tasks 2.7-2.10 and staging acceptance pass.
+
 **Status (updated 2026-12-29, PR #62 open/unmerged):** Phase 1
 preflight diagnostics is complete (PR #28, `cf3a9d7`). Tasks 2.6
 and 2.7 are checked in `tasks.md` with Dec 26 evidence (live staging

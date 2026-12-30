@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 20/63 tasks (32%)**
+
 **Completion: 15/63 tasks (23%)**
 
 **Completion: 11/63 tasks (17%)**
@@ -32,16 +34,16 @@ authorized by these tasks.
 - [ ] 2.8 Add a production migration/dry-run target.
 - [ ] 2.9 Add a production live-deploy target.
 - [ ] 2.10 Add production process-digest and canary/checkpoint verification.
-- [ ] 2.11 Add staging and production cleanup/reconciliation targets.
+- [x] 2.11 Add staging and production cleanup/reconciliation targets.
 
 ## 3. Iteration 1: Local Mac - Consolidation
 
 - [x] 3.1 Compose the staging mini targets into `mvp-mac-staging`.
 - [ ] 3.2 Compose the production mini targets into `mvp-mac-production`.
-- [ ] 3.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=mac`.
-- [ ] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.
-- [ ] 3.5 Document Mac build, IAP, approval, evidence, and cleanup procedures.
-- [ ] 3.6 Add focused shell tests for all Mac mini targets and refusal cases.
+- [x] 3.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=mac`.
+- [x] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.
+- [x] 3.5 Document Mac build, IAP, approval, evidence, and cleanup procedures.
+- [x] 3.6 Add focused shell tests for all Mac mini targets and refusal cases.
 - [ ] 3.7 Pass staging acceptance before production implementation is enabled.
 
 ## 4. Iteration 1: Local Mac - Staging Acceptance
