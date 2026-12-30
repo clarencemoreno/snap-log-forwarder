@@ -114,6 +114,8 @@ configuration.
 - Require proof of the running process digest.
 - Confirm staging cleanup and VM termination; keep production VM running.
 - Preserve evidence and failure output on both success and failure.
+- Classify every outcome as success, confirmed failure/rollback, or ambiguous,
+  and never report ambiguous cleanup as success.
 - Never print or commit credential material.
 
 ## Explicitly Out of Scope
