@@ -1,0 +1,5 @@
+4.1 preflight: PASS all checks
+4.2 compiler build: PASS SHA d19504ec6120d2651b2c3b773be07391a810ff95
+Artifact SHA256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+4.3 staging dry-run: PASS runtime VM unchanged
+VM final status: TERMINATED

@@ -6,10 +6,6 @@ authorized by these tasks.
 
 **Completion: 23/63 tasks (37%)**
 
-**Completion: 20/63 tasks (32%)**
-
-**Completion: 15/63 tasks (23%)**
-
 **Completion: 11/63 tasks (17%)**
 
 ## 1. Shared Specification
@@ -50,10 +46,13 @@ authorized by these tasks.
 
 ## 4. Iteration 1: Local Mac - Staging Acceptance
 
-- [ ] 4.1 Preflight `titan-compiler-vm` from the Mac.
-- [ ] 4.2 Build the selected merged SHA on `titan-compiler-vm` and validate it
+- [x] 4.1 Preflight `titan-compiler-vm` from the Mac.
+      Evidence: `evidence/staging-acceptance-4/4.1-4.3.txt`.
+- [x] 4.2 Build the selected merged SHA on `titan-compiler-vm` and validate it
       as Linux x86-64.
-- [ ] 4.3 Run staging dry-run with no runtime mutation.
+      Evidence: `evidence/staging-acceptance-4/4.1-4.3.txt`.
+- [x] 4.3 Run staging dry-run with no runtime mutation.
+      Evidence: `evidence/staging-acceptance-4/4.1-4.3.txt`.
 - [ ] 4.4 Run staging live deployment.
 - [ ] 4.5 Verify process digest and exact canary delivery.
 - [ ] 4.6 Verify pre/post checkpoint metadata changed.
