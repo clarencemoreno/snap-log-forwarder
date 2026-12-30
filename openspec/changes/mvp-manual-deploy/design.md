@@ -57,6 +57,50 @@ For a live or dry-run command, all build and transfer metadata must carry the
 same pinned SHA. Mismatches between the requested SHA, repository commit,
 artifact manifest, and running process are fail-closed.
 
+## IAP and SSH Access Contract
+
+The MVP SHALL use `gcp_iap` for every staging and production VM operation.
+Plain external SSH is not an approved MVP transport. The target map supplies
+`GCP_PROJECT`, `GCP_ZONE`, and the bare GCE instance name; the invoking host
+opens a local IAP tunnel and performs SSH or SCP through that loopback port.
+
+Before any VM lifecycle mutation or transfer, the invoking host SHALL require:
+
+- `gcloud` and `python3`;
+- `GCP_PROJECT` and `GCP_ZONE`;
+- a readable, pre-authorized OS Login SSH key;
+- a valid IAP route and SSH readiness; and
+- a resolved OS Login username.
+
+Key resolution SHALL preserve the proven existing behavior:
+
+1. `SNAP_SSH_KEY_FILE` wins and must be readable.
+2. Otherwise try `$HOME/.ssh/google_compute_engine`.
+3. Otherwise try `$HOME/.ssh/id_ed25519`.
+4. Refuse if none is readable.
+
+The existing MVP default user is `clydemoreno_gmail_com`. A future command may
+derive or explicitly override `SNAP_SSH_USER`, but an override must be
+unambiguous and must match an OS Login-authorized account. The key and account
+must already be authorized; the MVP must not publish or add SSH keys.
+
+Every IAP SSH/SCP call SHALL use:
+
+- `IdentitiesOnly=yes`;
+- `BatchMode=yes`;
+- `StrictHostKeyChecking=accept-new`;
+- `HostKeyAlias=<project>-<zone>-<instance>` for stable identity across fresh
+  local tunnel ports; and
+- a bounded tunnel/readiness wait.
+
+Remote scripts SHALL be sent on stdin via `bash -s --`. Arguments SHALL cross
+the SSH boundary as positional arguments with shell quoting/`printf %q`;
+scripts and arguments must not be interpolated into remote shell source.
+
+The MVP SHALL never call `gcloud compute ssh` or `gcloud compute scp`. It SHALL
+also refuse a missing key, IAP authorization failure, unsupported transport,
+unknown VM, or unauthenticated readiness before VM mutation.
+
 ## Compiler-VM Artifact Contract
 
 The compiler VM SHALL be the only host that performs the MVP release build.
