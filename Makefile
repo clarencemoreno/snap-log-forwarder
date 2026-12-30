@@ -1,4 +1,4 @@
-.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run mvp-mac-staging-live mvp-mac-staging-drill mvp-mac-staging mvp-deploy mvp-cleanup-status
+.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run mvp-mac-staging-live mvp-mac-staging-drill mvp-mac-staging mvp-deploy mvp-cleanup-status mvp-cloud-shell-host-preflight mvp-cloud-shell-staging-preflight mvp-cloud-shell-staging-dry-run
 
 # One-line operator commands (Cloud Shell). Defaults live here / in the
 # scripts: project, zone, instances, evidence bucket, reservation-helper
@@ -22,6 +22,9 @@ help:
 	@echo "make mvp-mac-staging SHA=<40-hex>          # preflight + dry-run + live staging"
 	@echo "make mvp-deploy PLATFORM=mac ENVIRONMENT=<staging|production> SHA=<40-hex>"
 	@echo "make mvp-cleanup-status ENVIRONMENT=<staging|production>"
+	@echo "make mvp-cloud-shell-host-preflight"
+	@echo "make mvp-cloud-shell-staging-preflight SHA=<40-hex>"
+	@echo "make mvp-cloud-shell-staging-dry-run SHA=<40-hex>"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -51,6 +54,9 @@ test-deploy-integration:
 # Cloud Shell wrapper harness (stubbed gcloud/cargo; no VM mutation).
 test-cloud-shell-deploy: deploy-lint
 	bash deploy/tests/test_cloud_shell_deploy.sh
+
+test-mvp-cloud-shell: deploy-lint
+	bash deploy/tests/test_mvp_cloud_shell.sh
 
 test-mvp-mac: deploy-lint
 	bash deploy/tests/test_mvp_mac.sh
@@ -131,6 +137,17 @@ mvp-deploy:
 mvp-cleanup-status:
 	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
 	@deploy/mvp-mac.sh cleanup-status "$(ENVIRONMENT)"
+
+mvp-cloud-shell-host-preflight:
+	@deploy/mvp-cloud-shell.sh host-preflight
+
+mvp-cloud-shell-staging-preflight:
+	@test -n "$(SHA)" || { echo "usage: make mvp-cloud-shell-staging-preflight SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-cloud-shell.sh staging-preflight "$(SHA)"
+
+mvp-cloud-shell-staging-dry-run:
+	@test -n "$(SHA)" || { echo "usage: make mvp-cloud-shell-staging-dry-run SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-cloud-shell.sh staging-dry-run "$(SHA)"
 
 build-release:
 	cargo build --release --bin snap-log-forwarder
