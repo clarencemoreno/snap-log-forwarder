@@ -78,7 +78,43 @@ Usage:
   deploy/mvp-cloud-shell.sh host-preflight
   deploy/mvp-cloud-shell.sh staging-preflight SHA=<40-hex>
   deploy/mvp-cloud-shell.sh staging-dry-run SHA=<40-hex>
+  deploy/mvp-cloud-shell.sh deploy ENVIRONMENT=<staging|production> SHA=<40-hex>
 EOF
+}
+
+cloud_shell_deploy() {
+  local environment="${1:-}"
+  local sha="${2:-}"
+  sha="$(resolve_sha "$sha")"
+  case "$environment" in
+    staging)
+      host_preflight
+      export GCP_PROJECT="$MVP_PROJECT"
+      export GCP_ZONE="$MVP_ZONE"
+      export STAGING_INSTANCE="$MVP_STAGING_VM"
+      export SERVICE_NAME="$MVP_STAGING_SERVICE"
+      export ENV_FILE="$MVP_STAGING_ENV_FILE"
+      export INSTALL_DIR="$MVP_STAGING_INSTALL_DIR"
+      export BINARY_NAME="$MVP_STAGING_BINARY"
+      export GCL_LOG_NAME="$MVP_STAGING_GCL_LOG"
+      export REMOTE_SUDO="sudo -n"
+      export VERIFY_TIMEOUT_SECS="$MVP_CANARY_TIMEOUT_SECS"
+      if [ "${LIVE:-0}" = 1 ]; then
+        [ -n "${SNAP_DEPLOY_EVIDENCE_BUCKET:-}" ] \
+          || die "SNAP_DEPLOY_EVIDENCE_BUCKET is required for live staging"
+        "$WRAPPER" --sha "$sha" --environment staging
+      else
+        "$WRAPPER" --sha "$sha" --environment staging --preflight-only
+        "$WRAPPER" --sha "$sha" --environment staging --dry-run-only
+      fi
+      ;;
+    production)
+      die "production MVP not enabled until migration and live-production approvals pass"
+      ;;
+    *)
+      die "ENVIRONMENT must be staging or production"
+      ;;
+  esac
 }
 
 [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -91,6 +127,9 @@ case "$1" in
     ;;
   staging-dry-run)
     staging_readonly --dry-run-only "${2:-}"
+    ;;
+  deploy)
+    cloud_shell_deploy "${2:-}" "${3:-}"
     ;;
   -h|--help)
     usage
