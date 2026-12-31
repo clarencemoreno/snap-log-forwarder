@@ -78,9 +78,6 @@ staging_readonly() {
   local sha
   sha="$(resolve_sha "${2:-}")"
   host_preflight
-  if [ "$mode" = "--dry-run-only" ]; then
-    build_prebuilt_artifact "$sha"
-  fi
   export GCP_PROJECT="$MVP_PROJECT"
   export GCP_ZONE="$MVP_ZONE"
   export STAGING_INSTANCE="$MVP_STAGING_VM"
@@ -99,7 +96,6 @@ staging_live() {
   sha="$(resolve_sha "${1:-}")"
   [ -n "${SNAP_DEPLOY_EVIDENCE_BUCKET:-}" ] \
     || die "SNAP_DEPLOY_EVIDENCE_BUCKET is required for live staging"
-  build_prebuilt_artifact "$sha"
   export GCP_PROJECT="$MVP_PROJECT"
   export GCP_ZONE="$MVP_ZONE"
   export STAGING_INSTANCE="$MVP_STAGING_VM"
@@ -110,13 +106,13 @@ staging_live() {
   export GCL_LOG_NAME="$MVP_STAGING_GCL_LOG"
   export REMOTE_SUDO="sudo -n"
   export VERIFY_TIMEOUT_SECS="$MVP_CANARY_TIMEOUT_SECS"
+  export MVP_MAC_ARTIFACT_HOOK="$SCRIPT_DIR/mvp-mac-build-hook.sh"
   "$WRAPPER" --sha "$sha" --environment staging
 }
 
 staging_drill() {
   local sha
   sha="$(resolve_sha "${1:-}")"
-  build_prebuilt_artifact "$sha"
   export GCP_PROJECT="$MVP_PROJECT"
   export GCP_ZONE="$MVP_ZONE"
   export STAGING_INSTANCE="$MVP_STAGING_VM"
@@ -124,8 +120,8 @@ staging_drill() {
   export INSTALL_DIR="$MVP_STAGING_INSTALL_DIR"
   export BINARY_NAME="$MVP_STAGING_BINARY"
   export REMOTE_SUDO="sudo -n"
-  PREBUILT_BIN="$PREBUILT_BIN" PREBUILT_MANIFEST="$PREBUILT_MANIFEST" \
-    deploy/drill-health-failure.sh
+  export MVP_MAC_DRILL_PREPARED=1
+  deploy/drill-health-failure.sh
 }
 
 staging_all() {

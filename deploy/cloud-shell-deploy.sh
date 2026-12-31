@@ -580,6 +580,21 @@ fi
 [ "$PREFLIGHT_FAILED" = 0 ] || die "remote preflight failed; runtime VM was not changed"
 echo "[OK] Remote preflight: state=$REMOTE_STATE signal=$REMOTE_SIGNAL stop-timeout=$REMOTE_TIMEOUT checkpoint=$REMOTE_CHECKPOINT_META"
 
+# Platform-specific live artifact preparation must occur only after successful
+# remote preflight and only while the shared staging reservation is owned.
+if [ "$ENVIRONMENT" = staging ] && [ "$PREFLIGHT_ONLY" = 0 ] && [ "$DRY_RUN_ONLY" = 0 ] \
+  && [ -n "${MVP_MAC_ARTIFACT_HOOK:-}" ]; then
+  [ -x "$MVP_MAC_ARTIFACT_HOOK" ] || die "Mac artifact hook is missing or not executable"
+  reservation_verify || die "compiler VM reservation ownership lost before artifact preparation"
+  hook_output="$("$MVP_MAC_ARTIFACT_HOOK" "$FULL_SHA")" \
+    || die "owned shared-VM artifact preparation failed"
+  PREBUILT_BIN="$(printf '%s\n' "$hook_output" | sed -n '1p')"
+  PREBUILT_MANIFEST="$(printf '%s\n' "$hook_output" | sed -n '2p')"
+  [ -n "$PREBUILT_BIN" ] && [ -n "$PREBUILT_MANIFEST" ] \
+    || die "Mac artifact hook did not return artifact and manifest paths"
+  reservation_verify || die "compiler VM reservation ownership lost after artifact preparation"
+fi
+
 echo "[2/6] Running tests and building the exact merged SHA..."
 if [ -n "${PREBUILT_BIN:-}" ] && [ -n "${PREBUILT_MANIFEST:-}" ]; then
   [ -f "$PREBUILT_BIN" ] && [ ! -L "$PREBUILT_BIN" ] \
