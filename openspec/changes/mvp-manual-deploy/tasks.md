@@ -103,6 +103,11 @@ authorized by these tasks.
 - [x] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
 - [ ] 6.7 Record Cloud Shell staging acceptance before Cloud Shell production
       work. Reuse existing evidence if it matches the required SHA and checks.
+      Separately verify live quoting from both Mac and Cloud Shell: Make
+      environment variables, Python argument-list subprocess calls, and nested
+      remote shell `shlex.quote()`/positional values must remain inert.
+      Test spaces, quotes, shell metacharacters, `$()` and backticks. Stub,
+      unit and dispatcher tests do not close this acceptance gate.
 
 ## 7. Iteration 2: Cloud Shell - Consolidation
 
