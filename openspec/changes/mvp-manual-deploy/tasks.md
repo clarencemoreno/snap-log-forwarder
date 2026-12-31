@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 35/63 tasks (56%)**
+
 **Completion: 40/63 tasks (63%)**
 
 ## 1. Shared Specification
@@ -67,9 +69,9 @@ authorized by these tasks.
 
 ## 5. Iteration 1: Local Mac - Production Acceptance
 
-- [ ] 5.1 Obtain explicit migration approval separately from deploy approval.
+- [x] 5.1 Obtain explicit migration approval separately from deploy approval.
       Record SHA, VM, timestamp, operator, approval record, and migration scope.
-- [ ] 5.2 Back up and validate the legacy production unit and EnvironmentFile.
+- [x] 5.2 Capture and validate the legacy production baseline.
       Confirm `/usr/local/bin/snap-log-forwarder`,
       `/etc/default/snap-log-forwarder`, running digest
       `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`,
