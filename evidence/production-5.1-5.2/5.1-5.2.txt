@@ -1,0 +1,25 @@
+5.1 migration approval: APPROVED by user at 2026-12-31T12:58:29.925+08:00
+Scope: forward-only production migration and contract implementation only
+Live production deployment: NOT APPROVED by this record
+SHA for next migration planning: 8087a8b (merged main)
+VM: portfolio-manager-rust
+
+5.2 read-only baseline: PASS
+vm_status=RUNNING
+service_active=active
+service_enabled=enabled
+ExecStart=/usr/local/bin/snap-log-forwarder
+EnvironmentFile=/etc/default/snap-log-forwarder
+KillSignal=SIGINT
+TimeoutStopUSec=45s
+MainPID=72234
+Running exe=/usr/local/bin/snap-log-forwarder
+Running digest=e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604
+On-disk digest=e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604
+/opt/snap=absent
+/etc/snap=absent
+/opt/snap/snap-log-forwarder=absent
+/etc/tmpfiles.d/snap-deploy.conf=absent
+Checkpoint=/var/lib/snap-log-forwarder/checkpoints.json
+Checkpoint meta=254:1798644753:/var/lib/snap-log-forwarder/checkpoints.json
+Environment key names: CHECKPOINT_PATH GCL_BATCH_FLUSH_MS GCL_LOG_NAME GCL_PROJECT_ID GCL_RESOURCE_TYPE POLL_INTERVAL_MS RUST_LOG SINK_PROVIDER SOURCE_PATHS STARTUP_POLICY
