@@ -1,4 +1,4 @@
-.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run mvp-mac-staging-live mvp-mac-staging-drill mvp-mac-staging mvp-deploy mvp-cleanup-status mvp-cloud-shell-host-preflight mvp-cloud-shell-staging-preflight mvp-cloud-shell-staging-dry-run test-reservation-helper-resolution
+.PHONY: help check test test-unit unit-test test-integration test-gcl-e2e test-deploy test-deploy-integration test-cloud-shell-deploy deploy-lint cloud-shell-setup build-release deploy-dry-run deploy-live deploy-cloud-shell deploy-cloud-shell-staging-main deploy-cloud-shell-production-main deploy-staging deploy-production deploy-staging-dry-run deploy-staging-preflight drill-health-failure-staging drill release-staging-lease release-lease run-real-gcl validate-gcl-openspec cold-start phase2-acquire phase2-start phase2-baseline phase2-provision phase2-verify phase2-preflight phase2-dryrun phase2-stop phase2-all bootstrap mvp-mac-host-preflight mvp-mac-staging-preflight mvp-mac-staging-dry-run mvp-mac-staging-live mvp-mac-staging-drill mvp-mac-staging mvp-deploy mvp-cleanup-status mvp-cloud-shell-host-preflight mvp-cloud-shell-staging-preflight mvp-cloud-shell-staging-dry-run test-reservation-helper-resolution test-mvp-cloud-shell test-mvp-mac test-production-migration migrate-production-contract migrate-production-contract-dry-run migrate-production-contract-apply
 
 # One-line operator commands (Cloud Shell). Defaults live here / in the
 # scripts: project, zone, instances, evidence bucket, reservation-helper
@@ -64,6 +64,18 @@ test-mvp-cloud-shell: deploy-lint
 
 test-mvp-mac: deploy-lint
 	bash deploy/tests/test_mvp_mac.sh
+
+migrate-production-contract:
+	@deploy/migrate-production-contract.sh --preflight-only
+
+migrate-production-contract-dry-run:
+	@deploy/migrate-production-contract.sh --dry-run
+
+migrate-production-contract-apply:
+	@deploy/migrate-production-contract.sh --apply
+
+test-production-migration: deploy-lint
+	bash deploy/tests/test_migrate_production_contract.sh
 
 # 2.8 drill harness (stubbed gcloud/ssh/reservation helper; no VM access).
 test-drill:
