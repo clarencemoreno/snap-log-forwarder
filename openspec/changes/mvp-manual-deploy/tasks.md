@@ -70,14 +70,39 @@ authorized by these tasks.
 ## 5. Iteration 1: Local Mac - Production Acceptance
 
 - [ ] 5.1 Obtain explicit migration approval separately from deploy approval.
+      Record SHA, VM, timestamp, operator, approval record, and migration scope.
 - [ ] 5.2 Back up and validate the legacy production unit and EnvironmentFile.
+      Confirm `/usr/local/bin/snap-log-forwarder`,
+      `/etc/default/snap-log-forwarder`, running digest
+      `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`,
+      and checkpoint
+      `/var/lib/snap-log-forwarder/checkpoints.json` before mutation.
 - [ ] 5.3 Implement and test the production migration in the Mac workflow.
+      Preserve `User`, `Group`, `Restart`, `RestartSec`, `After`, `[Install]`,
+      hardening directives, and supported unit directives. Refuse unmapped
+      legacy keys, unsupported unit layouts, mismatched executable bytes,
+      missing checkpoints, and duplicate/unreadable backups.
 - [ ] 5.4 Run production preflight and dry-run.
+      Verify `/opt/snap/snap-log-forwarder`, `/etc/snap/env`,
+      `/etc/tmpfiles.d/snap-deploy.conf`, lock directory, unit fields, and
+      checkpoint metadata after migration; dry-run must change no binary,
+      unit, EnvironmentFile, or checkpoint.
 - [ ] 5.5 Obtain explicit live-production approval.
+      Record the exact SHA, migration record, dry-run result, operator,
+      timestamp, VM, and evidence path separately from migration approval.
 - [ ] 5.6 Run production live deployment.
+      Require `CONFIRM_PRODUCTION=1` and typed `DEPLOY` confirmation; leave
+      `portfolio-manager-rust` running and use the existing installer
+      transaction.
 - [ ] 5.7 Verify process digest, exact canary delivery, and checkpoint advancement.
+      Require the running `/proc/<MainPID>/exe` digest to equal the manifest,
+      exact Cloud Logging record delivery, and post-canary checkpoint progress.
 - [ ] 5.8 Confirm the production VM remains running.
+      The service lifecycle may change, but GCE VM state must remain `RUNNING`.
 - [ ] 5.9 Preserve the accepted SHA and evidence path in repository records.
+      Include migration backup/digest references, preflight/dry-run evidence,
+      live evidence, canary ID, checkpoint metadata, accepted SHA, and rollback
+      state.
 
 ## 6. Iteration 2: Cloud Shell - Separate Implementation
 

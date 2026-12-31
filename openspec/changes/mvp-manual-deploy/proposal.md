@@ -83,6 +83,26 @@ resolution.
 | Cloud Logging log | `snap-log-forwarder-staging` | `titan-trader-diagnostics` |
 | Canary timeout | 5 minutes | 5 minutes |
 
+## Verified Production Baseline
+
+Read-only IAP verification confirmed that production is not yet on the
+Cloud Shell runtime contract:
+
+- VM `portfolio-manager-rust` is active and running.
+- Service `snap-log-forwarder` is active and enabled.
+- `ExecStart` is `/usr/local/bin/snap-log-forwarder`.
+- `EnvironmentFile` is `/etc/default/snap-log-forwarder`.
+- `/opt/snap` and `/etc/snap` are absent.
+- `/opt/snap/snap-log-forwarder` is absent.
+- `/etc/tmpfiles.d/snap-deploy.conf` is absent.
+- The running process is `/usr/local/bin/snap-log-forwarder`.
+- The running executable digest is
+  `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`.
+- The checkpoint is `/var/lib/snap-log-forwarder/checkpoints.json`.
+
+This is the migration baseline, not an assumed state. The migration plan must
+back up and preserve this configuration before changing it.
+
 The machine-readable local-Mac target map is
 `openspec/changes/mvp-manual-deploy/local-mac-target-map.env`. It contains only
 target identities and paths, not credentials or EnvironmentFile values. Future
