@@ -222,13 +222,14 @@ not attempt to deploy the Mac artifact or obtain a Linux artifact from Lima.
 
 Production SHALL require two independent, recorded decisions:
 
-1. **Migration approval:** authorizes backup and migration of the legacy unit
-   and EnvironmentFile on `portfolio-manager-rust`.
+1. **Migration approval:** authorizes migration of the legacy unit and
+   EnvironmentFile on `portfolio-manager-rust`.
 2. **Live-deploy approval:** authorizes the transaction that swaps and starts
    the approved Linux artifact after migration and dry-run succeed.
 
 Migration approval does not authorize a live deploy. Live-deploy approval does
-not authorize migration before migration preflight and backup complete.
+not authorize migration before migration preflight and baseline verification
+complete.
 
 Both approvals SHALL identify the exact merged SHA, target VM, timestamp,
 approving operator, and evidence or decision record. Staging acceptance is a
@@ -243,6 +244,60 @@ Production begins only after:
 - the production runtime contract is backed up and validated;
 - production migration dry-run/preflight passes; and
 - the live production approval is explicit.
+
+### Verified Legacy Production State
+
+Production is currently a legacy layout, confirmed read-only over IAP:
+
+| Item | Observed value |
+| --- | --- |
+| VM state | `RUNNING` |
+| Service | `snap-log-forwarder`, active and enabled |
+| Binary | `/usr/local/bin/snap-log-forwarder` |
+| Running digest | `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604` |
+| EnvironmentFile | `/etc/default/snap-log-forwarder` |
+| Checkpoint | `/var/lib/snap-log-forwarder/checkpoints.json` |
+| Contract directories | `/opt/snap` and `/etc/snap` absent |
+| Lock tmpfiles | `/etc/tmpfiles.d/snap-deploy.conf` absent |
+| KillSignal | `SIGINT` |
+| TimeoutStopSec | `45s` |
+
+The unit also contains preserved directives such as `User`, `Group`,
+`Restart`, `RestartSec`, `After/Wants`, hardening directives, and
+`StateDirectory=snap-log-forwarder`. The migration must explicitly preserve
+or map these directives; it must not write a fresh unit by default.
+
+### Required Migration Sequence
+
+Before any production mutation:
+
+1. Obtain migration approval separately from live-deploy approval.
+2. Capture a read-only baseline of unit paths, key names, running executable
+   digest, checkpoint path/meta, and VM/service state for evidence.
+3. Parse the legacy EnvironmentFile without sourcing it.
+4. Refuse legacy/non-canonical keys unless explicitly mapped.
+5. Preserve the checkpoint file and source identity; never delete or reset it.
+6. Create `/opt/snap` and `/etc/snap` only as the contract directories require.
+7. Provision `/etc/tmpfiles.d/snap-deploy.conf` and apply it for `/run/lock`.
+8. Migrate the EnvironmentFile to `/etc/snap/env` as a root-owned `0600` file.
+9. Seed `/opt/snap/snap-log-forwarder` from the verified on-disk/running legacy
+    binary bytes before changing `ExecStart`.
+10. Edit only `ExecStart`, `EnvironmentFile`, `KillSignal`, and
+    `TimeoutStopSec` in the existing unit unless a drop-in/unsupported layout
+    requires refusal.
+11. Preserve `User`, `Group`, `Restart`, `RestartSec`, `After`, `[Install]`,
+    hardening directives, and any supported runtime directives.
+12. Run `systemd-analyze verify` or the available unit validator.
+13. Run `daemon-reload` without stopping or restarting the production service.
+14. Verify `systemctl show` reflects the new contract while the running process
+    still executes `/usr/local/bin/snap-log-forwarder`.
+15. Run production preflight and dry-run after migration.
+16. Obtain separate live-production approval before any binary swap.
+
+Migration shall refuse if the read-only baseline cannot be verified, the legacy
+file contains unmapped keys, the running executable does not match the on-disk
+legacy binary, the checkpoint is missing, the existing layout already matches,
+or sudo/lock/validation preconditions fail.
 
 The production flow is otherwise the same: exact SHA, verified artifact,
 preflight, dry-run, live deployment, process digest, canary, checkpoint
