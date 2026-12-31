@@ -1,0 +1,2 @@
+arg1=<a b>
+arg2=<space $HOME $(printf INJECTED) `printf BACKTICK` "double" 'single'>

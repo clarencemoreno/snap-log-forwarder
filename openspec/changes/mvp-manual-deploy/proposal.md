@@ -15,6 +15,12 @@ This change is divided into two iterations:
    Shell using separate scripts and Make targets, then consolidate both paths
    behind a consistent interface.
 
+For production, complete and validate the Mac mini targets first, then port
+their proven acceptance contract to Cloud Shell. The common dispatcher remains
+`make mvp-deploy PLATFORM=mac|cloud-shell ENVIRONMENT=production SHA=<full-merged-sha>`.
+Read-only is the default. Migration and live deployment require separate
+recorded owner approvals. Implementation does not authorize either operation.
+
 Issue context: #72.
 
 ## Iteration 1: Local Mac MVP

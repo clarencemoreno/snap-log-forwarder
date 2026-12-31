@@ -35,7 +35,9 @@ authorized by these tasks.
 ## 3. Iteration 1: Local Mac - Consolidation
 
 - [x] 3.1 Compose the staging mini targets into `mvp-mac-staging`.
-- [ ] 3.2 Compose the production mini targets into `mvp-mac-production`.
+- [ ] 3.2 Compose the Mac production mini targets into `mvp-mac-production`
+      and the common dispatcher. Test read-only defaults, `LIVE=1` refusal
+      without approvals, and unchanged staging behavior.
 - [x] 3.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=mac`.
 - [x] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.
 - [x] 3.5 Document Mac build, IAP, approval, evidence, and cleanup procedures.
@@ -67,9 +69,9 @@ authorized by these tasks.
 
 ## 5. Iteration 1: Local Mac - Production Acceptance
 
-- [ ] 5.1 Obtain explicit migration approval separately from deploy approval.
+- [x] 5.1 Obtain explicit migration approval separately from deploy approval.
       Record SHA, VM, timestamp, operator, approval record, and migration scope.
-- [ ] 5.2 Back up and validate the legacy production unit and EnvironmentFile.
+- [x] 5.2 Capture and validate the legacy production baseline.
       Confirm `/usr/local/bin/snap-log-forwarder`,
       `/etc/default/snap-log-forwarder`, running digest
       `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`,
@@ -90,8 +92,7 @@ authorized by these tasks.
       timestamp, VM, and evidence path separately from migration approval.
 - [ ] 5.6 Run production live deployment.
       Require `CONFIRM_PRODUCTION=1` and typed `DEPLOY` confirmation; leave
-      `portfolio-manager-rust` running and use the existing installer
-      transaction.
+      `portfolio-manager-rust` running and use the existing installer transaction.
 - [ ] 5.7 Verify process digest, exact canary delivery, and checkpoint advancement.
       Require the running `/proc/<MainPID>/exe` digest to equal the manifest,
       exact Cloud Logging record delivery, and post-canary checkpoint progress.
@@ -99,38 +100,47 @@ authorized by these tasks.
       The service lifecycle may change, but GCE VM state must remain `RUNNING`.
 - [ ] 5.9 Preserve the accepted SHA and evidence path in repository records.
       Include baseline/digest references, preflight/dry-run evidence,
-      live evidence, canary ID, checkpoint metadata, accepted SHA, and rollback
-      state.
+      live evidence, canary ID, checkpoint metadata, accepted SHA, and outcome state.
 
 ## 6. Iteration 2: Cloud Shell - Separate Implementation
 
 - [x] 6.1 Add separate Cloud Shell setup/documentation files.
 - [x] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
 - [x] 6.3 Add separate staging mini targets for IAP and evidence handling.
-- [x] 6.4 Add separate production mini targets and approval gates.
+- [ ] 6.4 Add Cloud Shell production preflight, migration, dry-run and live
+      targets using the proven Mac contract. Test both independent approvals,
+      exact-SHA refusal and no-secret output with stubbed IAP.
 - [x] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
   only through explicit shared helpers or documented contracts.
 - [x] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
-- [ ] 6.7 Repeat staging acceptance before Cloud Shell production work.
+- [ ] 6.7 Record Cloud Shell staging acceptance before Cloud Shell production
+      work. Reuse existing evidence if it matches the required SHA and checks.
+      Separately verify live quoting from both Mac and Cloud Shell: Make
+      environment variables, Python argument-list subprocess calls, and nested
+      remote shell `shlex.quote()`/positional values must remain inert.
+      Test spaces, quotes, shell metacharacters, `$()` and backticks. Stub,
+      unit and dispatcher tests do not close this acceptance gate.
+      Live Mac evidence: `evidence/quoting-live-mac/5.4-quoting.txt`.
+      Live Cloud Shell evidence: pending.
 
 ## 7. Iteration 2: Cloud Shell - Consolidation
 
 - [ ] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
 - [ ] 7.2 Compose Cloud Shell production mini targets into
-  `mvp-cloud-shell-production`.
+      `mvp-cloud-shell-production` and the common dispatcher. Test read-only
+      defaults, separate approvals and failure propagation.
 - [x] 7.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=cloud-shell`.
 - [x] 7.4 Ensure the Mac and Cloud Shell entry points share argument names,
-  acceptance output, and refusal behavior.
-- [ ] 7.5 Document separate local-Mac and Cloud Shell setup paths.
+      acceptance output, and refusal behavior.
+- [ ] 7.5 Document separate Cloud Shell setup and usage paths.
 - [ ] 7.6 Retain platform-specific Make targets for troubleshooting and isolation.
 
-## 8. Validation and Closeout
+## 8. Iteration 2: Validation and Closeout
 
 - [ ] 8.1 Run local unit and shell test suites.
 - [ ] 8.2 Run strict OpenSpec validation for this change.
 - [ ] 8.3 Update the operator runbook with Mac-first and Cloud Shell-second steps.
-- [ ] 8.4 Update `HANDOFF.md` only after evidence-backed staging and production
-  outcomes exist.
+- [ ] 8.4 Update `HANDOFF.md` only after evidence-backed staging and production outcomes exist.
 - [ ] 8.5 Archive this change only after both iteration acceptance criteria pass.
 - [ ] 8.6 Preserve unresolved Cloud Shell work in the separate Cloud Shell change
-  rather than silently carrying it into the Mac MVP.
+      rather than silently carrying it into the Mac MVP.

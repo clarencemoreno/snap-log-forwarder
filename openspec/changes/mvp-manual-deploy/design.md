@@ -101,6 +101,33 @@ The MVP SHALL never call `gcloud compute ssh` or `gcloud compute scp`. It SHALL
 also refuse a missing key, IAP authorization failure, unsupported transport,
 unknown VM, or unauthenticated readiness before VM mutation.
 
+## Three-Level Quoting Contract
+
+The Mac and Cloud Shell dispatchers SHALL use three compatible quoting layers:
+
+1. **Make layer:** export environment variables and pass values through Make
+   variables. Do not interpolate values into shell command text.
+2. **Python/host layer:** where Python commands invoke subprocesses, pass
+   arguments as lists to `subprocess.run` or equivalent. Do not concatenate
+   values into a shell command string.
+3. **Remote shell layer:** use `bash -s --` with positional arguments, or use
+   `shlex.quote()` for nested remote shell scripts. Interpolated values must
+   be quoted separately and must not become shell syntax.
+
+Release identity SHALL be exactly 40 lowercase hexadecimal characters.
+Short, uppercase, non-hex, branch-name, tag-name, and floating `origin/main`
+values are refused before IAP, build, transfer, or VM mutation.
+
+The dispatcher tests prove local argument handling and stubbed IAP behavior,
+but they do not prove real shell interpretation. Live Mac acceptance and live
+Cloud Shell acceptance are separate gates:
+
+- test a value containing spaces, a shell metacharacter, quotes, and
+  `$()`/backticks only as inert data;
+- verify no shell substitution, extra command, or remote syntax corruption;
+- verify the exact SHA and artifact identity reach the intended VM;
+- record success/failure evidence for both invoking hosts.
+
 ## Compiler-VM Artifact Contract
 
 The compiler VM SHALL be the only host that performs the MVP release build.
@@ -303,6 +330,37 @@ preflight, dry-run, live deployment, process digest, canary, checkpoint
 advancement, evidence, and VM-running verification.
 
 The production VM must remain running. Only the service lifecycle is managed.
+
+### Production implementation order
+
+1. Complete the Mac production mini targets and compose them through
+   `mvp-deploy PLATFORM=mac ENVIRONMENT=production SHA=<full-merged-sha>`.
+   Default dispatch performs read-only preflight and dry-run. A live invocation
+   requires `LIVE=1`, successful migration evidence and a separate recorded
+   live-deploy approval. Keep migration as an explicit operation with its own
+   recorded approval; it never follows automatically from `LIVE=1`.
+2. Prove the Mac contract with stubbed IAP tests and owner-coordinated production
+   acceptance. Record the exact SHA, migration backup reference, approval records,
+   process digest, canary, checkpoint advancement and VM-running evidence.
+3. Implement Cloud Shell host checks and production mini targets against that
+   proven contract. Reuse reviewed remote helpers and IAP transport boundaries.
+   Keep Cloud Shell setup and evidence handling separate from Mac setup.
+4. Verify Cloud Shell with stubs first. Hand the owner the exact SHA and
+   commands for live acceptance. Record the result separately for each host.
+
+Migration preflight SHALL inspect the effective unit and environment-file
+contract without printing secret values. Before any approved change, retain
+protected backups and verify the intended target and restore procedure. Refuse
+unknown unit layouts, missing required configuration or ambiguous backups.
+Migration preserves unrelated configuration and never deploys a binary or
+restarts the service. Recovery uses the recorded backup under explicit
+operator control.
+
+Production uses the existing installer, exact-ID canary, process-digest and
+checkpoint checks. It must not start, stop or change the infrastructure of the
+production VM.
+The shared compiler reservation and cleanup remain owned by the existing build
+workflow. No production approval or live result is implied by offline tests.
 
 ## Iteration 2: Cloud Shell
 
