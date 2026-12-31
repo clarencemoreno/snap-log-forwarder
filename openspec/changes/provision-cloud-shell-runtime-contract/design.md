@@ -3,17 +3,14 @@
 This design resolves the open questions left by the first review of this
 change. It is normative for `tasks.md` Phase 3.
 
-## 1. Backup location and verification
+## 1. Baseline capture and verification
 
-- Backups go to `/root/snap-migration-backups/<UTC-timestamp>/`, created
-  root-owned mode `0700` via `sudo -n install -d`.
-- Contents: `snap-log-forwarder.service.bak`, `snap-log-forwarder.env.bak`
-  (the legacy EnvironmentFile), and `SHA256SUMS` covering both.
-- Verification: re-read each backup with a privileged `sudo -n cat`
-  snapshot and compare its digest against `SHA256SUMS` before any other
-  mutation. A missing, unreadable, or digest-mismatched backup aborts the
-  migration. The operator confirms the backup directory path and digests
-  (filenames only) before proceeding.
+- Record a read-only baseline before mutation: unit paths/directives,
+  EnvironmentFile key names, running executable digest, on-disk binary
+  digest, checkpoint path/meta, and service/VM state.
+- No restoration backup is created. Migration is deliberately forward-only.
+- The baseline is evidence only; it is not used to restore legacy files after
+  a failed migration or deploy.
 
 ## 2. Seed the new executable before publishing the unit
 
@@ -32,9 +29,9 @@ Never publish a unit pointing to a missing executable. Before
    effective unit (e.g. `systemd-analyze verify` if available, plus a
    dry parse of the new EnvironmentFile as data).
 
-Seeding matters for rollback: `install.sh` sets `HAD_LIVE` from the new
-path (`install.sh:273`), so a seeded prior binary makes a failed first
-deployment restore the prior binary instead of `first_install_stopped`.
+Seeding establishes a runnable prior binary at the new install path before
+the unit is repointed. It also ensures the subsequent deploy can perform its
+normal atomic-swap transaction.
 
 ## 3. Unit template
 
@@ -84,24 +81,12 @@ unsafe ownership/modes. This applies to both environments (staging via
 `provision.sh`, production via the migration). Temporary state is deleted
 only in tests, never on the VMs.
 
-## 6. Restore procedure
+## 6. Failure handling
 
-If any step after the first mutation fails, or if `--preflight-only`
-fails after migration, restore the complete prior configuration and
-service health in this order:
-
-1. Restore the unit from the backup (`sudo -n cp` + `daemon-reload`).
-2. Restore the legacy EnvironmentFile from the backup.
-3. Remove the seeded `/opt/snap/snap-log-forwarder` only if it was
-   created by this migration run (recorded in the backup manifest).
-4. Verify `systemctl show` matches the backup digests and that the
-   running process is still the pre-migration binary (the migration never
-   stopped it, so restore is config-only).
-5. Record the restore in evidence; do not attempt a deploy.
-
-The restore path is covered by harness tests (task 3.2) before any
-production run, including an unexpected restart after migration and a
-failed first deploy from a legacy running service.
+If a mutation fails or `--preflight-only` fails after migration, record the
+stage and actual state. Do not silently restore the legacy unit or
+EnvironmentFile. The migration is forward-only; only a separately authorized
+operator action may repair or redeploy the contract.
 
 ## 7. Expected post-migration state
 
@@ -113,8 +98,8 @@ in this state; they do not require the new binary to be running.
 ## 8. Refusals
 
 The migration exits non-zero without modifying any file when: the target
-already matches the contract; `sudo -n` fails; a backup is missing or
-unreadable; the legacy file contains legacy/non-canonical keys; the
+already matches the contract; `sudo -n` fails; the read-only baseline cannot
+be verified; the legacy file contains unmapped/unsupported keys; the
 legacy `ExecStart` has arguments or drop-ins that cannot be carried over;
 the running executable digest does not match the on-disk legacy binary;
 or the checkpoint file recorded in the legacy file does not exist.

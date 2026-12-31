@@ -21,15 +21,14 @@ install directory, lock directory, EnvironmentFile, and systemd unit.
 - **THEN** it validates the existing file as data (never sourced) and refuses
   to overwrite it, printing key names only, never values
 
-#### Scenario: Production migration is the exception, with backups
+#### Scenario: Production migration is the exception, forward-only
 
 - **WHEN** the production migration runs on `portfolio-manager-rust`
-- **THEN** it backs up the current unit and EnvironmentFile with checksums
-  to a root-owned timestamped directory and verifies the backups by
-  re-reading them before changing anything
+- **THEN** it captures and verifies a read-only baseline before changing anything
+- **AND** it does not create a restoration backup
 - **AND** it preserves the existing checkpoint file and source configuration
 - **AND** it does not start, stop, or restart the service
-- **AND** it refuses to run if a backup is missing or unreadable
+- **AND** it refuses to run if the baseline cannot be verified
 
 #### Scenario: Migration refuses an already-migrated target
 
@@ -51,12 +50,12 @@ install directory, lock directory, EnvironmentFile, and systemd unit.
   `/run/lock/snap-deploy` root-owned mode `0755` on every boot
 - **AND** strict preflight still passes after a cold stop/start
 
-#### Scenario: Migration restores from backups on failure
+#### Scenario: Migration failure remains forward-only
 
 - **WHEN** any migration step fails after the first mutation
-- **THEN** the restore procedure restores the unit and EnvironmentFile from
-  the backups, reloads systemd, and verifies the running process is still
-  the pre-migration binary
+- **THEN** the migration records the stage and actual state
+- **AND** it does not silently restore or rewrite the legacy unit or
+  EnvironmentFile
 
 ### Requirement: Preflight Diagnostics
 

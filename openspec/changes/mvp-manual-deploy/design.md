@@ -222,13 +222,14 @@ not attempt to deploy the Mac artifact or obtain a Linux artifact from Lima.
 
 Production SHALL require two independent, recorded decisions:
 
-1. **Migration approval:** authorizes backup and migration of the legacy unit
-   and EnvironmentFile on `portfolio-manager-rust`.
+1. **Migration approval:** authorizes migration of the legacy unit and
+   EnvironmentFile on `portfolio-manager-rust`.
 2. **Live-deploy approval:** authorizes the transaction that swaps and starts
    the approved Linux artifact after migration and dry-run succeed.
 
 Migration approval does not authorize a live deploy. Live-deploy approval does
-not authorize migration before migration preflight and backup complete.
+not authorize migration before migration preflight and baseline verification
+complete.
 
 Both approvals SHALL identify the exact merged SHA, target VM, timestamp,
 approving operator, and evidence or decision record. Staging acceptance is a
@@ -271,30 +272,28 @@ or map these directives; it must not write a fresh unit by default.
 Before any production mutation:
 
 1. Obtain migration approval separately from live-deploy approval.
-2. Back up the unit and legacy EnvironmentFile to a root-owned timestamped
-   backup directory with SHA-256 checksums.
-3. Re-read and verify every backup before any other mutation.
-4. Parse the legacy EnvironmentFile without sourcing it.
-5. Refuse legacy/non-canonical keys unless explicitly mapped.
-6. Preserve the checkpoint file and source identity; never delete or reset it.
-7. Create `/opt/snap` and `/etc/snap` only as the contract directories require.
-8. Provision `/etc/tmpfiles.d/snap-deploy.conf` and apply it for `/run/lock`.
-9. Migrate the EnvironmentFile to `/etc/snap/env` as a root-owned `0600` file.
-10. Seed `/opt/snap/snap-log-forwarder` from the verified on-disk/running legacy
+2. Capture and verify the read-only baseline.
+3. Parse the legacy EnvironmentFile without sourcing it.
+4. Refuse legacy/non-canonical keys unless explicitly mapped.
+5. Preserve the checkpoint file and source identity; never delete or reset it.
+6. Create `/opt/snap` and `/etc/snap` only as the contract directories require.
+7. Provision `/etc/tmpfiles.d/snap-deploy.conf` and apply it for `/run/lock`.
+8. Migrate the EnvironmentFile to `/etc/snap/env` as a root-owned `0600` file.
+9. Seed `/opt/snap/snap-log-forwarder` from the verified on-disk/running legacy
     binary bytes before changing `ExecStart`.
-11. Edit only `ExecStart`, `EnvironmentFile`, `KillSignal`, and
+10. Edit only `ExecStart`, `EnvironmentFile`, `KillSignal`, and
     `TimeoutStopSec` in the existing unit unless a drop-in/unsupported layout
     requires refusal.
-12. Preserve `User`, `Group`, `Restart`, `RestartSec`, `After`, `[Install]`,
+11. Preserve `User`, `Group`, `Restart`, `RestartSec`, `After`, `[Install]`,
     hardening directives, and any supported runtime directives.
-13. Run `systemd-analyze verify` or the available unit validator.
-14. Run `daemon-reload` without stopping or restarting the production service.
-15. Verify `systemctl show` reflects the new contract while the running process
+12. Run `systemd-analyze verify` or the available unit validator.
+13. Run `daemon-reload` without stopping or restarting the production service.
+14. Verify `systemctl show` reflects the new contract while the running process
     still executes `/usr/local/bin/snap-log-forwarder`.
-16. Run production preflight and dry-run after migration.
-17. Obtain separate live-production approval before any binary swap.
+15. Run production preflight and dry-run after migration.
+16. Obtain separate live-production approval before any binary swap.
 
-Migration shall refuse if backups are missing or unreadable, the legacy file
+Migration shall refuse if the baseline cannot be verified, the legacy file
 contains unmapped keys, the running executable does not match the on-disk
 legacy binary, the checkpoint is missing, the existing layout already matches,
 or sudo/lock/validation preconditions fail.

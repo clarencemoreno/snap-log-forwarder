@@ -100,8 +100,9 @@ Cloud Shell runtime contract:
   `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`.
 - The checkpoint is `/var/lib/snap-log-forwarder/checkpoints.json`.
 
-This is the migration baseline, not an assumed state. The migration plan must
-back up and preserve this configuration before changing it.
+This is the migration baseline, not an assumed state. The migration plan may
+record this configuration for evidence, but it is not required to create a
+restoration backup before changing it.
 
 The machine-readable local-Mac target map is
 `openspec/changes/mvp-manual-deploy/local-mac-target-map.env`. It contains only

@@ -238,19 +238,17 @@ owned by someone else — never take over another run.
 
 - [ ] 3.1 Obtain explicit operator approval for production migration
       (separate from production deploy approval).
-- [ ] 3.2 Write `deploy/migrate-production-contract.sh` per `design.md`
+- [x] 3.2 Write `deploy/migrate-production-contract.sh` per `design.md`
       and test it locally with stubbed `systemctl`/`sudo` (harness tests,
-      no VM access). Cover: already-migrated refusal, missing/unreadable
-      backup refusal, `sudo -n` failure, legacy-key refusal, checkpoint
-      preservation, no service start/stop by the migration, executable
-      seeding (digest match/mismatch, conflicting target), tmpfiles
-      provisioning, the restore procedure, an unexpected restart after
-      migration, and a failed first deploy from a legacy running service.
-- [ ] 3.3 On `portfolio-manager-rust`, back up the current unit and
-      EnvironmentFile to `/root/snap-migration-backups/<UTC-timestamp>/`
-      (root-owned `0700`) with `SHA256SUMS`; verify each backup by
-      re-reading it with a privileged snapshot and comparing digests
-      before proceeding. Record filenames and digests only.
+      no VM access). Cover: already-migrated refusal, `sudo -n` failure,
+      legacy-key refusal, checkpoint preservation, no service start/stop
+      by the migration, executable seeding (digest match/mismatch,
+      conflicting target), tmpfiles provisioning, and forward-only failure
+      handling with no restoration attempt.
+- [ ] 3.3 On `portfolio-manager-rust`, capture and verify the read-only
+      baseline (unit, EnvironmentFile key names, running executable digest,
+      on-disk binary digest, checkpoint path/meta, service state) before
+      mutation. No restoration backup is required.
 - [ ] 3.4 Create `/opt/snap` and `/etc/snap` if absent with
       `sudo -n install -d -o root -g root -m 0755` (idempotent; do not
       overwrite existing content). Provision
