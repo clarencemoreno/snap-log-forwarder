@@ -4,7 +4,7 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
-**Completion: 23/63 tasks (37%)**
+**Completion: 33/63 tasks (52%)**
 
 **Completion: 11/63 tasks (17%)**
 
@@ -42,7 +42,8 @@ authorized by these tasks.
 - [x] 3.4 Require explicit `ENVIRONMENT=staging|production` and exact `SHA`.
 - [x] 3.5 Document Mac build, IAP, approval, evidence, and cleanup procedures.
 - [x] 3.6 Add focused shell tests for all Mac mini targets and refusal cases.
-- [ ] 3.7 Pass staging acceptance before production implementation is enabled.
+- [x] 3.7 Pass staging acceptance before production implementation is enabled.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
 
 ## 4. Iteration 1: Local Mac - Staging Acceptance
 
@@ -53,12 +54,18 @@ authorized by these tasks.
       Evidence: `evidence/staging-acceptance-4/4.1-4.3.txt`.
 - [x] 4.3 Run staging dry-run with no runtime mutation.
       Evidence: `evidence/staging-acceptance-4/4.1-4.3.txt`.
-- [ ] 4.4 Run staging live deployment.
-- [ ] 4.5 Verify process digest and exact canary delivery.
-- [ ] 4.6 Verify pre/post checkpoint metadata changed.
-- [ ] 4.7 Run and verify the forced health-failure rollback drill.
-- [ ] 4.8 Stop the staging service and VM and verify `TERMINATED`.
-- [ ] 4.9 Capture and review staging evidence before production work.
+- [x] 4.4 Run staging live deployment.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
+- [x] 4.5 Verify process digest and exact canary delivery.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
+- [x] 4.6 Verify pre/post checkpoint metadata changed.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
+- [x] 4.7 Run and verify the forced health-failure rollback drill.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
+- [x] 4.8 Stop the staging service and VM and verify `TERMINATED`.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
+- [x] 4.9 Capture and review staging evidence before production work.
+      Evidence: `evidence/staging-live-4/4.4-4.9.txt`.
 
 ## 5. Iteration 1: Local Mac - Production Acceptance
 

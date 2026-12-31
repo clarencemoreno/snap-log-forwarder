@@ -1,0 +1,1 @@
+f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c  /opt/snap-staging/snap-log-forwarder

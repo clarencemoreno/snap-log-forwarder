@@ -1,0 +1,145 @@
+2026-12-30T17:19:52Z [1/7] Preconditions
+2026-12-30T17:19:54Z [OK] preconditions: clean main, VM TERMINATED, helper=/Users/clycesbon/.codex/worktrees/compiler-vm-lifecycle-implementation/titan-infra/scripts/compiler_vm_reservation.py
+2026-12-30T17:19:54Z [2/7] Acquiring reservation (--app snap)
+2026-12-30T17:20:12Z [OK] reservation run_id=fe3eadaf4c9c4dc296866bd5e618f87a generation=1798651199839524
+2026-12-30T17:20:12Z [3/7] Starting staging VM
+Updated [https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/instances/titan-compiler-vm].
+2026-12-30T17:20:25Z [OK] GCE stop cap verified: maxRunDuration=900s instanceTerminationAction=STOP
+Start instance in progress for [https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/operations/operation-1798651233939-663dd1fdfb10f-904b7eee-e80615c4].
+Use [gcloud compute operations describe URI] command to check the status of the operation(s).
+2026-12-30T17:20:46Z [OK] VM start operation completed: operation-1798651233939-663dd1fdfb10f-904b7eee-e80615c4
+2026-12-30T17:20:46Z drill: IAP tunnel launch 1 (port 61037)
+2026-12-30T17:21:09Z drill: IAP tunnel launch 1 exited (attempt 6, exit 1); stderr:
+drill:   tunnel: WARNING:
+drill:   tunnel:
+drill:   tunnel: To increase the performance of the tunnel, consider installing NumPy. For instructions,
+drill:   tunnel: please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+drill:   tunnel:
+drill:   tunnel: Testing if tunnel connection works.
+drill:   tunnel: ERROR: (gcloud.compute.start-iap-tunnel) While checking if a connection can be made: Error while connecting [4003: 'failed to connect to backend']. (Failed to connect to port 22)
+2026-12-30T17:21:09Z drill: IAP tunnel launch 2 (port 61058)
+2026-12-30T17:21:16Z drill: IAP tunnel launch 2 exited (attempt 10, exit 1); stderr:
+drill:   tunnel: WARNING:
+drill:   tunnel:
+drill:   tunnel: To increase the performance of the tunnel, consider installing NumPy. For instructions,
+drill:   tunnel: please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+drill:   tunnel:
+drill:   tunnel: Testing if tunnel connection works.
+drill:   tunnel: ERROR: (gcloud.compute.start-iap-tunnel) While checking if a connection can be made: Error while connecting [4003: 'failed to connect to backend']. (Failed to connect to port 22)
+2026-12-30T17:21:16Z drill: IAP tunnel launch 3 (port 61072)
+2026-12-30T17:21:23Z drill: IAP tunnel launch 3 exited (attempt 14, exit 1); stderr:
+drill:   tunnel: WARNING:
+drill:   tunnel:
+drill:   tunnel: To increase the performance of the tunnel, consider installing NumPy. For instructions,
+drill:   tunnel: please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+drill:   tunnel:
+drill:   tunnel: Testing if tunnel connection works.
+drill:   tunnel: ERROR: (gcloud.compute.start-iap-tunnel) While checking if a connection can be made: Error while connecting [4003: 'failed to connect to backend']. (Failed to connect to port 22)
+2026-12-30T17:21:23Z drill: IAP tunnel launch 4 (port 61083)
+2026-12-30T17:21:30Z drill: IAP/SSH ready (launch 4, attempt 17)
+2026-12-30T17:21:34Z [OK] unit EnvironmentFile=/etc/default/snap-log-forwarder-staging User=clydemoreno_gmail_com
+2026-12-30T17:21:34Z drill: IAP tunnel launch 1 (port 61097)
+2026-12-30T17:21:41Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:21:44Z drill: IAP tunnel launch 1 (port 61112)
+2026-12-30T17:21:51Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:21:54Z [OK] staging config: source=/var/lib/snap-staging/incoming/app.jsonl checkpoint=/var/lib/snap-staging/checkpoints.json project=portfolio-manager-485109 log=snap-log-forwarder-staging
+2026-12-30T17:21:54Z drill: IAP tunnel launch 1 (port 61127)
+2026-12-30T17:22:01Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:05Z drill: IAP tunnel launch 1 (port 61143)
+2026-12-30T17:22:11Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:15Z drill: IAP tunnel launch 1 (port 61161)
+2026-12-30T17:22:22Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:25Z drill: IAP tunnel launch 1 (port 61175)
+2026-12-30T17:22:32Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:36Z drill: IAP tunnel launch 1 (port 61190)
+2026-12-30T17:22:42Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:46Z drill: IAP tunnel launch 1 (port 61206)
+2026-12-30T17:22:52Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:22:56Z drill: IAP tunnel launch 1 (port 61220)
+2026-12-30T17:23:03Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:23:06Z drill: IAP tunnel launch 1 (port 61238)
+2026-12-30T17:23:13Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:23:16Z drill: IAP tunnel launch 1 (port 61253)
+2026-12-30T17:23:23Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:23:26Z drill: IAP tunnel launch 1 (port 61268)
+2026-12-30T17:23:33Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:23:37Z pre-drill process digest=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c live digest=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c known-good=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c (all match pinned 2.6 artifact)
+2026-12-30T17:23:37Z [4/7] Direct deploy.sh with HEALTH_CHECK_CMD='false'
+2026-12-30T17:23:45Z SHA db707d5e7470da28e127b80248e31359e85f3b8f verified on origin/main
+2026-12-30T17:23:45Z PREBUILT_BIN mode: local build and tests SKIPPED; artifact=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/snap-live-4.qh01MhdY/snap-log-forwarder manifest=/var/folders/10/3k983_h56x10f4fbjnbdjhdw0000gn/T/snap-live-4.qh01MhdY/manifest.env sha256=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+2026-12-30T17:23:45Z binary sha256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+ERROR: [0] Error during local connection to [('127.0.0.1', 61313)]: [Errno 54] Connection reset by peer
+Traceback (most recent call last):
+  File "/Users/clycesbon/google-cloud-sdk/lib/googlecloudsdk/command_lib/compute/iap_tunnel.py", line 814, in RunReceiveLocalData
+    data = conn.recv(utils.SUBPROTOCOL_MAX_DATA_FRAME_SIZE)
+ConnectionResetError: [Errno 54] Connection reset by peer
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+WARNING:
+
+To increase the performance of the tunnel, consider installing NumPy. For instructions,
+please see https://cloud.google.com/iap/docs/using-tcp-forwarding#increasing_the_tcp_upload_bandwidth
+
+Testing if tunnel connection works.
+install: rollback complete; previous binary restored and service verified active
+INSTALL_RESULT rollback=restored
+install: health check failed for sha=db707d5e7470da28e127b80248e31359e85f3b8f
+2026-12-30T17:24:29Z deploy FAILED stage=install sha=db707d5e7470da28e127b80248e31359e85f3b8f checksum=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c operator=clycesbon rollback=restored
+2026-12-30T17:24:29Z DRILL_EXIT=1 INSTALL_RESULT=INSTALL_RESULT rollback=restored (transcript: evidence/phase2-rerun/2.8-drill.IZ2CnV/deploy.log)
+2026-12-30T17:24:29Z drill: IAP tunnel launch 1 (port 61400)
+2026-12-30T17:24:36Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:24:39Z drill: IAP tunnel launch 1 (port 61417)
+2026-12-30T17:24:46Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:24:49Z drill: IAP tunnel launch 1 (port 61432)
+2026-12-30T17:24:56Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:24:59Z drill: IAP tunnel launch 1 (port 61450)
+2026-12-30T17:25:06Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:25:10Z drill: IAP tunnel launch 1 (port 61466)
+2026-12-30T17:25:16Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:25:20Z drill: IAP tunnel launch 1 (port 61483)
+2026-12-30T17:25:27Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:25:30Z [OK] forced health failure rolled back; process digest restored (f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c)
+2026-12-30T17:25:30Z [5/7] Canary under the same reservation
+2026-12-30T17:25:38Z drill: IAP tunnel launch 1 (port 61523)
+2026-12-30T17:25:39Z drill: IAP tunnel launch 1 exited (attempt 2, exit 1); stderr:
+drill:   tunnel: ERROR: (gcloud.compute.start-iap-tunnel) Local port [61523] is not available.
+2026-12-30T17:25:39Z drill: IAP tunnel launch 2 (port 61528)
+2026-12-30T17:25:45Z drill: IAP/SSH ready (launch 2, attempt 5)
+2026-12-30T17:25:54Z drill: IAP tunnel launch 1 (port 61564)
+2026-12-30T17:26:01Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:26:05Z canary snap-drill-fe3eadaf4c9c4dc296866bd5e618f87a-3580e92a appended to /var/lib/snap-staging/incoming/app.jsonl (2065:801013) end_byte=784
+2026-12-30T17:26:19Z drill: IAP tunnel launch 1 (port 61598)
+2026-12-30T17:26:26Z drill: IAP/SSH ready (launch 1, attempt 3)
+2026-12-30T17:26:29Z [OK] forwarding resumed: exact Cloud Logging record + checkpoint >= 784
+2026-12-30T17:26:29Z [6/7] Stopping VM and releasing reservation
+Stopping instance(s) titan-compiler-vm...
+.........................................................................................................................................................................................................................................done.
+Updated [https://compute.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/instances/titan-compiler-vm].
+Updated [https://www.googleapis.com/compute/v1/projects/portfolio-manager-485109/zones/us-central1-a/instances/titan-compiler-vm].
+2026-12-30T17:28:00Z [OK] VM TERMINATED, scheduling cleared, reservation released (step-6)
+2026-12-30T17:28:00Z [7/7] Summary
+2026-12-30T17:28:00Z DRILL_EXIT=1 INSTALL_RESULT=INSTALL_RESULT rollback=restored PRE_DIGEST=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c POST_DIGEST=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c KNOWN_GOOD_SHA256=f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c CANARY_ID=snap-drill-fe3eadaf4c9c4dc296866bd5e618f87a-3580e92a
+2026-12-30T17:28:00Z evidence: evidence/phase2-rerun/2.8-drill.IZ2CnV (drill log: evidence/phase2-rerun/2.8-drill.IZ2CnV/drill.log, deploy transcript: evidence/phase2-rerun/2.8-drill.IZ2CnV/deploy.log)
+2026-12-30T17:28:00Z [OK] 2.8 drill complete

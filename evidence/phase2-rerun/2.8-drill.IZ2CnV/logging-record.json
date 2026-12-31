@@ -1,0 +1,23 @@
+[
+  {
+    "insertId": "29b610674340573d:674",
+    "jsonPayload": {
+      "canary_id": "snap-drill-fe3eadaf4c9c4dc296866bd5e618f87a-3580e92a",
+      "level": "INFO",
+      "msg": "drill canary"
+    },
+    "labels": {
+      "source": "app.jsonl"
+    },
+    "logName": "projects/portfolio-manager-485109/logs/snap-log-forwarder-staging",
+    "receiveTimestamp": "2026-12-30T17:26:06.066122606Z",
+    "resource": {
+      "labels": {
+        "project_id": "portfolio-manager-485109"
+      },
+      "type": "global"
+    },
+    "severity": "INFO",
+    "timestamp": "2026-12-30T17:26:06.038Z"
+  }
+]

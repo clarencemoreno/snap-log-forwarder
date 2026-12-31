@@ -1,0 +1,28 @@
+4.4 live staging deploy: PASS
+SHA: db707d5e7470da28e127b80248e31359e85f3b8f
+Artifact SHA256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+Installer: rollback=none
+Running PID: 1511
+Evidence: gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/db707d5e7470da28e127b80248e31359e85f3b8f/20261230T171325Z
+
+4.5 process digest and exact canary: PASS
+Canary ID: snap-deploy-canary-db707d5e7470da28e127b80248e31359e85f3b8f-1798650708
+
+4.6 checkpoint advancement: PASS
+Pre-deploy: 123:1798650619
+Post-canary: 123:1798650715
+
+4.7 forced health-failure drill: PASS
+DRILL_EXIT=1
+INSTALL_RESULT=rollback=restored
+Canary ID: snap-drill-fe3eadaf4c9c4dc296866bd5e618f87a-3580e92a
+Post-digest: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+Drill evidence: evidence/phase2-rerun/2.8-drill.IZ2CnV
+
+4.8 cleanup: PASS
+VM status: TERMINATED
+Staging reservation released
+
+4.9 evidence review: PASS
+GCS outcome: success
+GCS bundle: 20261230T171325Z
