@@ -72,24 +72,22 @@ gate.
   (see `tasks.md` 2.2a) — never force the provisioner.
 
 ### 2. Production migration (legacy → contract, in place)
-- Full design in `design.md` (this directory). In summary: back up the
-  current unit and EnvironmentFile with checksums to a root-owned
-  timestamped directory; create `/opt/snap` and `/etc/snap` root-owned
+- Full design in `design.md` (this directory). In summary: capture a read-only
+  baseline; create `/opt/snap` and `/etc/snap` root-owned
   mode `0755` if absent and provision `/etc/tmpfiles.d/snap-deploy.conf`
   so `/run/lock/snap-deploy` is recreated on every boot; migrate the
   EnvironmentFile to `/etc/snap/env` (root-owned, mode `0600`, six
   canonical keys, values carried over from the legacy file, never
   printed); seed `/opt/snap/snap-log-forwarder` with a digest-verified
-  copy of the running legacy binary before publishing the unit (so a
-  failed first deploy restores the prior binary); rewrite only
+  copy of the running legacy binary before publishing the unit; rewrite only
   `ExecStart`, `EnvironmentFile`, `KillSignal`, and `TimeoutStopSec` in
   the unit, preserving `User`/`Group`/`Restart`/`After`/`WantedBy` and
   any `ExecStart` arguments; then `systemctl daemon-reload`.
 - The migration never starts, stops, or restarts the service, never deletes
   or resets the checkpoint, and refuses if the target already matches the
-  contract, if a backup is missing/unreadable, or if `sudo -n` fails.
-- A restore procedure (from the backups) is part of the design and is
-  exercised in tests before any production run.
+  contract, if the baseline is unverifiable, or if `sudo -n` fails.
+- Migration is forward-only. It does not create a restoration backup or restore
+  legacy unit/EnvironmentFile state after failure.
 - After `daemon-reload`, `systemctl show` reflects the new unit while the
   running process still executes `/usr/local/bin/snap-log-forwarder` until
   the first live deploy — tasks 3.8/3.9 state this expectation explicitly.

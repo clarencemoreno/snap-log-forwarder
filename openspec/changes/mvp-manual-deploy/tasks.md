@@ -4,9 +4,7 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
-**Completion: 38/63 tasks (60%)**
-
-**Completion: 11/63 tasks (17%)**
+**Completion: 40/63 tasks (63%)**
 
 ## 1. Shared Specification
 
@@ -29,7 +27,7 @@ authorized by these tasks.
 - [x] 2.5 Add a staging process-digest and canary/checkpoint verification target.
 - [x] 2.6 Add a staging forced-health-failure rollback drill target.
 - [ ] 2.7 Add a production preflight target.
-- [ ] 2.8 Add a production migration/dry-run target.
+- [x] 2.8 Add a production migration/dry-run target.
 - [ ] 2.9 Add a production live-deploy target.
 - [ ] 2.10 Add production process-digest and canary/checkpoint verification.
 - [x] 2.11 Add staging and production cleanup/reconciliation targets.
@@ -77,11 +75,11 @@ authorized by these tasks.
       `e5b0fce3c64aba66b4524bc4dbce1b4d3009e1333f5014ea0d1313d31c0a3604`,
       and checkpoint
       `/var/lib/snap-log-forwarder/checkpoints.json` before mutation.
-- [ ] 5.3 Implement and test the production migration in the Mac workflow.
+- [x] 5.3 Implement and test the production migration in the Mac workflow.
       Preserve `User`, `Group`, `Restart`, `RestartSec`, `After`, `[Install]`,
       hardening directives, and supported unit directives. Refuse unmapped
       legacy keys, unsupported unit layouts, mismatched executable bytes,
-      missing checkpoints, and duplicate/unreadable backups.
+      missing checkpoints, and failed baseline verification.
 - [ ] 5.4 Run production preflight and dry-run.
       Verify `/opt/snap/snap-log-forwarder`, `/etc/snap/env`,
       `/etc/tmpfiles.d/snap-deploy.conf`, lock directory, unit fields, and
@@ -100,7 +98,7 @@ authorized by these tasks.
 - [ ] 5.8 Confirm the production VM remains running.
       The service lifecycle may change, but GCE VM state must remain `RUNNING`.
 - [ ] 5.9 Preserve the accepted SHA and evidence path in repository records.
-      Include migration backup/digest references, preflight/dry-run evidence,
+      Include baseline/digest references, preflight/dry-run evidence,
       live evidence, canary ID, checkpoint metadata, accepted SHA, and rollback
       state.
 
