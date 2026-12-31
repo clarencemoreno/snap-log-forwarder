@@ -120,6 +120,8 @@ authorized by these tasks.
       remote shell `shlex.quote()`/positional values must remain inert.
       Test spaces, quotes, shell metacharacters, `$()` and backticks. Stub,
       unit and dispatcher tests do not close this acceptance gate.
+      Live Mac evidence: `evidence/quoting-live-mac/5.4-quoting.txt`.
+      Live Cloud Shell evidence: pending.
 
 ## 7. Iteration 2: Cloud Shell - Consolidation
 

@@ -1,0 +1,17 @@
+Live Mac quoting acceptance: PASS
+IAP target: portfolio-manager-485109/us-central1-a/titan-compiler-vm
+Fixture arg1: a b
+Fixture arg2: space $HOME $(printf INJECTED) `printf BACKTICK` "double" 'single'
+Result:
+arg1=<a b>
+arg2=<space $HOME $(printf INJECTED) `printf BACKTICK` "double" 'single'>
+
+Staging preflight: PASS
+Staging dry-run: PASS
+Runtime mutation: none
+
+Final VM status: TERMINATED
+Reservation: released
+
+Live Cloud Shell quoting acceptance: NOT RUN
+Reason: this session is on macOS, not a live Google Cloud Shell host.
