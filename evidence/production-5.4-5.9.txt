@@ -1,0 +1,27 @@
+5.4 production preflight and dry-run: PASS
+Migration preflight: PASS
+Migration dry-run: PASS
+Production preflight: PASS
+Production dry-run: PASS
+Runtime unchanged by preflight/dry-run
+
+5.5 live-production approval: APPROVED
+Approved by the operator for the live production deployment.
+SHA: 20149d77143b66c9b6e6ce2f2ba4f005f213ba64
+VM: portfolio-manager-rust
+
+5.6 live production deployment: PASS
+Installer marker: rollback=none
+Artifact SHA256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+Evidence: gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/20149d77143b66c9b6e6ce2f2ba4f005f213ba64/20261231T065012Z
+
+5.7 process/canary/checkpoint: PASS
+Running PID: 969928
+Process SHA256: f0cda9624e42f79d7feaf285f27902ea5895fc14e9f4ecfa4d477bace0cff27c
+Canary ID: snap-deploy-canary-20149d77143b66c9b6e6ce2f2ba4f005f213ba64-1798699786
+Checkpoint: 254:1798644753 -> 254:1798699793
+
+5.8 production VM: RUNNING
+
+5.9 evidence preservation: PASS
+GCS outcome: success

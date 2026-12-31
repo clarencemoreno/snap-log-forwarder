@@ -53,8 +53,10 @@ esac
 $SUDO test -f "$LEGACY_UNIT" || die "legacy unit missing: $LEGACY_UNIT"
 $SUDO test -f "$LEGACY_ENV" || die "legacy EnvironmentFile missing: $LEGACY_ENV"
 $SUDO test -f "$LEGACY_BIN" || die "legacy executable missing: $LEGACY_BIN"
-if $SUDO test -e "$NEW_ENV"; then die "new EnvironmentFile already exists: $NEW_ENV"; fi
-if $SUDO test -e "$NEW_BIN"; then die "new executable already exists: $NEW_BIN"; fi
+if $SUDO test -e "$NEW_ENV"; then
+  EXISTING_NEW_ENV="$($SUDO cat -- "$NEW_ENV" 2>/dev/null)" || die "cannot read partial-state EnvironmentFile: $NEW_ENV"
+  [ -n "$EXISTING_NEW_ENV" ] || die "partial-state EnvironmentFile is empty: $NEW_ENV"
+fi
 
 ENV_SNAPSHOT="$($SUDO cat -- "$LEGACY_ENV" 2>/dev/null)" \
   || die "cannot read legacy EnvironmentFile"
@@ -113,6 +115,10 @@ RUNNING_DIGEST="$($SUDO sha256sum "/proc/$PID/exe" 2>/dev/null | awk '{print $1}
 ON_DISK_DIGEST="$($SUDO sha256sum "$LEGACY_BIN" 2>/dev/null | awk '{print $1}')"
 printf '%s' "$RUNNING_DIGEST" | grep -Eq '^[0-9a-f]{64}$' || die "cannot verify running executable digest"
 [ "$RUNNING_DIGEST" = "$ON_DISK_DIGEST" ] || die "running executable digest differs from on-disk legacy binary"
+if $SUDO test -e "$NEW_BIN"; then
+  EXISTING_NEW_DIGEST="$($SUDO sha256sum "$NEW_BIN" 2>/dev/null | awk '{print $1}')"
+  [ "$EXISTING_NEW_DIGEST" = "$RUNNING_DIGEST" ] || die "partial-state executable digest mismatch: $NEW_BIN"
+fi
 
 UNIT_SNAPSHOT="$($SUDO cat -- "$LEGACY_UNIT" 2>/dev/null)" \
   || die "cannot read legacy unit"
@@ -182,6 +188,9 @@ GCL_BATCH_FLUSH_MS="$(printf '%s\n' "$ENV_SNAPSHOT" | sed -n 's/^GCL_BATCH_FLUSH
 POLL_INTERVAL_MS="$(printf '%s\n' "$ENV_SNAPSHOT" | sed -n 's/^POLL_INTERVAL_MS=//p' | head -1)"
 RUST_LOG="$(printf '%s\n' "$ENV_SNAPSHOT" | sed -n 's/^RUST_LOG=//p' | head -1)"
 
+if $SUDO test -e "$NEW_ENV"; then
+  $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true
+else
 cat <<EOF | $SUDO tee "$ENV_TMP" >/dev/null
 SINK_PROVIDER=gcp
 SOURCE_PATHS=$SOURCE_PATHS
@@ -190,29 +199,32 @@ GCL_LOG_NAME=titan-trader-diagnostics
 CHECKPOINT_PATH=$CHECKPOINT_PATH
 STARTUP_POLICY=$STARTUP_POLICY
 EOF
-if [ -n "$GCL_RESOURCE_TYPE" ]; then printf 'GCL_RESOURCE_TYPE=%s\n' "$GCL_RESOURCE_TYPE" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
-if [ -n "$GCL_BATCH_FLUSH_MS" ]; then printf 'GCL_BATCH_FLUSH_MS=%s\n' "$GCL_BATCH_FLUSH_MS" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
-if [ -n "$POLL_INTERVAL_MS" ]; then printf 'POLL_INTERVAL_MS=%s\n' "$POLL_INTERVAL_MS" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
-if [ -n "$RUST_LOG" ]; then printf 'RUST_LOG=%s\n' "$RUST_LOG" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
-$SUDO chmod 0600 "$ENV_TMP"
-$SUDO ln -T -- "$ENV_TMP" "$NEW_ENV" 2>/dev/null || {
+  if [ -n "$GCL_RESOURCE_TYPE" ]; then printf 'GCL_RESOURCE_TYPE=%s\n' "$GCL_RESOURCE_TYPE" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
+  if [ -n "$GCL_BATCH_FLUSH_MS" ]; then printf 'GCL_BATCH_FLUSH_MS=%s\n' "$GCL_BATCH_FLUSH_MS" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
+  if [ -n "$POLL_INTERVAL_MS" ]; then printf 'POLL_INTERVAL_MS=%s\n' "$POLL_INTERVAL_MS" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
+  if [ -n "$RUST_LOG" ]; then printf 'RUST_LOG=%s\n' "$RUST_LOG" | $SUDO tee -a "$ENV_TMP" >/dev/null; fi
+  $SUDO chmod 0600 "$ENV_TMP"
+  $SUDO ln -T -- "$ENV_TMP" "$NEW_ENV" 2>/dev/null || {
+    $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true
+    die "could not publish new EnvironmentFile"
+  }
   $SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true
-  die "could not publish new EnvironmentFile"
-}
-$SUDO rm -f -- "$ENV_TMP" 2>/dev/null || true
+fi
 
-BIN_TMP="$($SUDO mktemp "$NEW_DIR/.snap-bin.XXXXXX")" \
-  || die "could not create executable temp"
-$SUDO cp -- "$LEGACY_BIN" "$BIN_TMP"
-$SUDO chmod 0755 "$BIN_TMP"
-SEED_DIGEST="$($SUDO sha256sum "$BIN_TMP" | awk '{print $1}')"
-[ "$SEED_DIGEST" = "$RUNNING_DIGEST" ] || {
-  $SUDO rm -f -- "$BIN_TMP" 2>/dev/null || true
-  die "seeded executable digest mismatch"
-}
-$SUDO mv -T -- "$BIN_TMP" "$NEW_BIN"
+if ! $SUDO test -e "$NEW_BIN"; then
+  BIN_TMP="$($SUDO mktemp "$NEW_DIR/.snap-bin.XXXXXX")" \
+    || die "could not create executable temp"
+  $SUDO cp -- "$LEGACY_BIN" "$BIN_TMP"
+  $SUDO chmod 0755 "$BIN_TMP"
+  SEED_DIGEST="$($SUDO sha256sum "$BIN_TMP" | awk '{print $1}')"
+  [ "$SEED_DIGEST" = "$RUNNING_DIGEST" ] || {
+    $SUDO rm -f -- "$BIN_TMP" 2>/dev/null || true
+    die "seeded executable digest mismatch"
+  }
+  $SUDO mv -T -- "$BIN_TMP" "$NEW_BIN"
+fi
 
-UNIT_TMP="$($SUDO mktemp "$(dirname -- "$LEGACY_UNIT")/.snap-unit.XXXXXX")" \
+UNIT_TMP="$($SUDO mktemp "$(dirname -- "$LEGACY_UNIT")/.snap-unit.XXXXXX.service")" \
   || die "could not create unit temp"
 printf '%s\n' "$UNIT_SNAPSHOT" \
   | sed \

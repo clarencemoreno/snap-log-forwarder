@@ -4,6 +4,8 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
+**Completion: 47/63 tasks (75%)**
+
 **Completion: 40/63 tasks (63%)**
 
 ## 1. Shared Specification
@@ -82,25 +84,31 @@ authorized by these tasks.
       hardening directives, and supported unit directives. Refuse unmapped
       legacy keys, unsupported unit layouts, mismatched executable bytes,
       missing checkpoints, and failed baseline verification.
-- [ ] 5.4 Run production preflight and dry-run.
+- [x] 5.4 Run production preflight and dry-run.
       Verify `/opt/snap/snap-log-forwarder`, `/etc/snap/env`,
       `/etc/tmpfiles.d/snap-deploy.conf`, lock directory, unit fields, and
       checkpoint metadata after migration; dry-run must change no binary,
       unit, EnvironmentFile, or checkpoint.
-- [ ] 5.5 Obtain explicit live-production approval.
+      Evidence: `evidence/production-5.4-5.9.txt`.
+- [x] 5.5 Obtain explicit live-production approval.
       Record the exact SHA, migration record, dry-run result, operator,
       timestamp, VM, and evidence path separately from migration approval.
-- [ ] 5.6 Run production live deployment.
+      Evidence: `evidence/production-5.4-5.9.txt`.
+- [x] 5.6 Run production live deployment.
       Require `CONFIRM_PRODUCTION=1` and typed `DEPLOY` confirmation; leave
       `portfolio-manager-rust` running and use the existing installer transaction.
-- [ ] 5.7 Verify process digest, exact canary delivery, and checkpoint advancement.
+      Evidence: `evidence/production-5.4-5.9.txt`.
+- [x] 5.7 Verify process digest, exact canary delivery, and checkpoint advancement.
       Require the running `/proc/<MainPID>/exe` digest to equal the manifest,
       exact Cloud Logging record delivery, and post-canary checkpoint progress.
-- [ ] 5.8 Confirm the production VM remains running.
+      Evidence: `evidence/production-5.4-5.9.txt`.
+- [x] 5.8 Confirm the production VM remains running.
       The service lifecycle may change, but GCE VM state must remain `RUNNING`.
-- [ ] 5.9 Preserve the accepted SHA and evidence path in repository records.
+      Evidence: `evidence/production-5.4-5.9.txt`.
+- [x] 5.9 Preserve the accepted SHA and evidence path in repository records.
       Include baseline/digest references, preflight/dry-run evidence,
       live evidence, canary ID, checkpoint metadata, accepted SHA, and outcome state.
+      Evidence: `evidence/production-5.4-5.9.txt`.
 
 ## 6. Iteration 2: Cloud Shell - Separate Implementation
 
