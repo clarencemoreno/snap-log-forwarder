@@ -25,6 +25,7 @@ help:
 	@echo "make mvp-cloud-shell-host-preflight"
 	@echo "make mvp-cloud-shell-staging-preflight SHA=<40-hex>"
 	@echo "make mvp-cloud-shell-staging-dry-run SHA=<40-hex>"
+	@echo "make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=<staging|production> SHA=<40-hex>"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
 export SNAP_DEPLOY_EVIDENCE_BUCKET
@@ -132,10 +133,13 @@ mvp-mac-staging:
 	@deploy/mvp-mac.sh staging "$(SHA)"
 
 mvp-deploy:
-	@test "$(PLATFORM)" = "mac" || { echo "usage: PLATFORM=mac ENVIRONMENT=<staging|production> SHA=<40-hex>" >&2; exit 2; }
+	@test "$(PLATFORM)" = "mac" -o "$(PLATFORM)" = "cloud-shell" || { echo "usage: PLATFORM=mac|cloud-shell ENVIRONMENT=<staging|production> SHA=<40-hex>" >&2; exit 2; }
 	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }
 	@test -n "$(SHA)" || { echo "SHA=<40-hex> is required" >&2; exit 2; }
-	@LIVE="$(LIVE)" deploy/mvp-mac.sh deploy "$(ENVIRONMENT)" "$(SHA)"
+	@case "$(PLATFORM)" in \
+		mac) LIVE="$(LIVE)" deploy/mvp-mac.sh deploy "$(ENVIRONMENT)" "$(SHA)" ;; \
+		cloud-shell) LIVE="$(LIVE)" deploy/mvp-cloud-shell.sh deploy "$(ENVIRONMENT)" "$(SHA)" ;; \
+	esac
 
 mvp-cleanup-status:
 	@test -n "$(ENVIRONMENT)" || { echo "ENVIRONMENT is required" >&2; exit 2; }

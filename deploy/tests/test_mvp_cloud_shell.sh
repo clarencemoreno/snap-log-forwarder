@@ -68,6 +68,18 @@ check_failure "unknown subcommand" \
   "unknown subcommand does not execute" \
   "$SCRIPT" unknown
 
+check_failure "production MVP not enabled" \
+  "Cloud Shell production dispatch refuses by default" \
+  "$SCRIPT" deploy production 1111111111111111111111111111111111111111
+
+check_failure "ENVIRONMENT must be staging or production" \
+  "dispatcher rejects unknown Cloud Shell environment" \
+  "$SCRIPT" deploy unknown 1111111111111111111111111111111111111111
+
+check_failure "production MVP not enabled" \
+  "dispatcher refuses production by default" \
+  "$SCRIPT" deploy production 1111111111111111111111111111111111111111
+
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL test-mvp-cloud-shell: $FAILS failed, $PASS passed" >&2
   exit 1

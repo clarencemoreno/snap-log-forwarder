@@ -4,7 +4,7 @@ All tasks below are implementation specifications. This planning change only
 records and separates the work; no live deployment or production mutation is
 authorized by these tasks.
 
-**Completion: 33/63 tasks (52%)**
+**Completion: 38/63 tasks (60%)**
 
 **Completion: 11/63 tasks (17%)**
 
@@ -83,9 +83,9 @@ authorized by these tasks.
 
 - [x] 6.1 Add separate Cloud Shell setup/documentation files.
 - [x] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
-- [ ] 6.3 Add separate staging mini targets for IAP and evidence handling.
-- [ ] 6.4 Add separate production mini targets and approval gates.
-- [ ] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
+- [x] 6.3 Add separate staging mini targets for IAP and evidence handling.
+- [x] 6.4 Add separate production mini targets and approval gates.
+- [x] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
   only through explicit shared helpers or documented contracts.
 - [x] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
 - [ ] 6.7 Repeat staging acceptance before Cloud Shell production work.
@@ -95,8 +95,8 @@ authorized by these tasks.
 - [ ] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
 - [ ] 7.2 Compose Cloud Shell production mini targets into
   `mvp-cloud-shell-production`.
-- [ ] 7.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=cloud-shell`.
-- [ ] 7.4 Ensure the Mac and Cloud Shell entry points share argument names,
+- [x] 7.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=cloud-shell`.
+- [x] 7.4 Ensure the Mac and Cloud Shell entry points share argument names,
   acceptance output, and refusal behavior.
 - [ ] 7.5 Document separate local-Mac and Cloud Shell setup paths.
 - [ ] 7.6 Retain platform-specific Make targets for troubleshooting and isolation.

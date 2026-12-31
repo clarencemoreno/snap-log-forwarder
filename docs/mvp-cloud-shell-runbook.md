@@ -17,6 +17,22 @@ key, gcloud configuration, and IAP SSH identity resolution. The staging
 preflight and dry-run commands use `cloud-shell-deploy.sh` in read-only modes.
 They do not start, stop, or transfer to a runtime VM.
 
+## One-Command Dispatcher
+
+Use the same `mvp-deploy` interface from Cloud Shell:
+
+```bash
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-40-hex-merged-sha>
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-40-hex-merged-sha> LIVE=1
+```
+
+With no `LIVE=1`, the dispatcher runs staging preflight followed by staging
+dry-run and cannot mutate the runtime VM. `LIVE=1` requires the evidence bucket
+and uses the existing reviewed live staging wrapper.
+
+Production dispatch remains fail-closed until migration approval, migration
+implementation, and live-production approval are complete.
+
 ## Bootstrap
 
 Run the existing reviewed setup only when dependencies are missing:
