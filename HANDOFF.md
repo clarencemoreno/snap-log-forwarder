@@ -136,26 +136,63 @@ Relevant files:
 - Phase 2.9 cold-stop/start acceptance and `make cold-start`.
 - PR #67 and PR #68 were reviewed and merged.
 
+## Active PR and Issue Context
+
+- PR #99: guard Mac compiler build with the shared Titan-Infra reservation.
+- PR #100: arm/verify the independent GCE STOP cap before staging VM start.
+- PR #104: granular one-line Cloud Shell staging live acceptance tasks.
+- Issues #97 and #98 are the corresponding P1 lifecycle findings.
+- PR #96 records Mac production live acceptance SHA
+  `20149d77143b66c9b6e6ce2f2ba4f005f213ba64`.
+- `titan-compiler-vm` is currently `TERMINATED`.
+
+Do not start it for PR #99 or #100 implementation work; those branches pass
+offline mocked tests only. Live acceptance requires explicit authorization.
+
+## Next One-Line Cloud Shell Task
+
+The Cloud Shell live staging target is:
+
+```bash
+make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-40-hex-merged-sha> LIVE=1
+```
+
+Before running it:
+
+1. Use the latest merged/main branch and exact SHA.
+2. Confirm issue 97 and 98 protections are implemented and reviewed.
+3. Confirm `titan-compiler-vm` is `TERMINATED`.
+4. Acquire/verify the Snap reservation.
+5. Verify the independent GCE STOP cap before start.
+6. Build/test/validate the artifact, run preflight/dry-run, live deploy,
+   canary/checkpoint verification, health drill, cleanup and evidence.
+
 ## Remaining Work
 
-Use the current task file rather than this summary. At handoff, key remaining
-work includes:
+Use the current task file rather than this summary. It is now forward-only and
+production staging/live evidence is already recorded.
 
-1. Complete Phase 2.8:
-   forced health-failure drill in staging, inside an owned reservation.
-   Confirm the expected marker, nonzero exit, rollback restoration, forwarding
-   resume, and reservation cleanup.
-2. Complete Phase 2.10:
-   reconcile the remaining Cloud Shell deploy-task checkboxes using evidence.
-3. Production migration remains gated by Phase 2 completion and explicit
-   operator approval. The production migration contract is represented by
-   tasks 3.1 onward and should not be started ad hoc.
-4. Close production migration tasks 3.2-3.10 only after the read-only baseline,
-   forward-only migration contract testing, and explicit approval.
-5. Complete the remaining amd64 or accepted aarch64 integration evidence for
-   task 3.2 in the OpenSpec hierarchy if still unchecked.
-6. Before code or review work, re-fetch `origin/main` and the current PR head;
-   later pushes may invalidate earlier findings.
+Current priority:
+
+1. Review PR #99 and PR #100. They are separate P1 fixes for issue 97
+   (Mac builds must occur inside the shared-VM reservation) and issue 98
+   (independent GCE STOP cap before staging start). Their implementation
+   branches are tested offline; do not launch `titan-compiler-vm` until they
+   are reviewed/merged and a live acceptance plan is explicitly authorized.
+2. Review PR #104. It expands task 6.7 into a granular one-line Cloud Shell
+   staging live-acceptance sequence.
+3. Complete Cloud Shell production targets and consolidation tasks 6.4,
+   7.1–7.6, and closeout 8.1–8.6.
+4. Complete live Cloud Shell staging/quoting acceptance 6.7 only after:
+   - the compiler VM is available;
+   - issue 97 and 98 protections are implemented;
+   - an owned shared reservation and independent STOP cap are verified;
+   - exact SHA, canary, checkpoint, cleanup and evidence gates pass.
+5. Production tasks 5.1–5.9 are complete for the approved Mac deployment.
+   Future Cloud Shell production work remains a separate implementation,
+   approval and acceptance task.
+6. Before code/review work, re-fetch `origin/main` and every open PR head;
+   later pushes invalidate earlier findings.
 
 ## Validation Guidance
 
