@@ -17,8 +17,15 @@ latest `origin/main` or the current PR head.
 ## Current Repository State
 
 - Repository: `clarencemoreno/snap-log-forwarder`
-- Checkout: `main`, fast-forwarded from `origin/main`
-- Latest local commit at handoff creation: `0b1fe9b`
+- Fetch `origin/main` and the current PR head before work; do not rely on this
+  snapshot as the current revision.
+- Staging live acceptance passed: SHA `db707d5e7470da28e127b80248e31359e85f3b8f`,
+  exact canary/checkpoint evidence, rollback drill, and `TERMINATED` cleanup.
+- Production live acceptance passed on SHA
+  `20149d77143b66c9b6e6ce2f2ba4f005f213ba64`, evidence bundle
+  `gs://titan-project-10122026-snap-deploy-evidence/snap-log-forwarder/20149d77143b66c9b6e6ce2f2ba4f005f213ba64/20261231T065012Z`.
+- Production VM is `RUNNING`; `titan-compiler-vm` is `TERMINATED` until needed.
+- Live Cloud Shell staging/quoting acceptance remains pending.
 - Authoritative active contract:
   `openspec/changes/provision-cloud-shell-runtime-contract/tasks.md`
 - Product entry point and build: Rust/Cargo
@@ -143,8 +150,8 @@ work includes:
 3. Production migration remains gated by Phase 2 completion and explicit
    operator approval. The production migration contract is represented by
    tasks 3.1 onward and should not be started ad hoc.
-4. Close production migration tasks 3.2-3.10 only after backups, migration
-   contract testing, and explicit approval.
+4. Close production migration tasks 3.2-3.10 only after the read-only baseline,
+   forward-only migration contract testing, and explicit approval.
 5. Complete the remaining amd64 or accepted aarch64 integration evidence for
    task 3.2 in the OpenSpec hierarchy if still unchecked.
 6. Before code or review work, re-fetch `origin/main` and the current PR head;

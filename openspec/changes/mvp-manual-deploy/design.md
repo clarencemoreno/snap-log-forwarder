@@ -340,7 +340,7 @@ The production VM must remain running. Only the service lifecycle is managed.
    live-deploy approval. Keep migration as an explicit operation with its own
    recorded approval; it never follows automatically from `LIVE=1`.
 2. Prove the Mac contract with stubbed IAP tests and owner-coordinated production
-   acceptance. Record the exact SHA, migration backup reference, approval records,
+   acceptance. Record the exact SHA, migration baseline reference, approval records,
    process digest, canary, checkpoint advancement and VM-running evidence.
 3. Implement Cloud Shell host checks and production mini targets against that
    proven contract. Reuse reviewed remote helpers and IAP transport boundaries.
@@ -349,12 +349,11 @@ The production VM must remain running. Only the service lifecycle is managed.
    commands for live acceptance. Record the result separately for each host.
 
 Migration preflight SHALL inspect the effective unit and environment-file
-contract without printing secret values. Before any approved change, retain
-protected backups and verify the intended target and restore procedure. Refuse
-unknown unit layouts, missing required configuration or ambiguous backups.
-Migration preserves unrelated configuration and never deploys a binary or
-restarts the service. Recovery uses the recorded backup under explicit
-operator control.
+contract without printing secret values. Before any approved change, capture
+and verify the read-only baseline and intended target. Refuse unknown unit
+layouts or missing required configuration. Migration preserves unrelated
+configuration, never deploys a binary or restarts the service, and is
+forward-only: it creates no restoration backup and has no legacy restore step.
 
 Production uses the existing installer, exact-ID canary, process-digest and
 checkpoint checks. It must not start, stop or change the infrastructure of the

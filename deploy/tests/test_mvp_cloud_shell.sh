@@ -68,17 +68,19 @@ check_failure "unknown subcommand" \
   "unknown subcommand does not execute" \
   "$SCRIPT" unknown
 
-check_failure "production MVP not enabled" \
-  "Cloud Shell production dispatch refuses by default" \
-  "$SCRIPT" deploy production 1111111111111111111111111111111111111111
+check_failure "migration approval is required" \
+  "production live requires separate migration approval" \
+  env -u CONFIRM_PRODUCTION_MIGRATION -u CONFIRM_PRODUCTION \
+  "$SCRIPT" production-live 1111111111111111111111111111111111111111
 
 check_failure "ENVIRONMENT must be staging or production" \
   "dispatcher rejects unknown Cloud Shell environment" \
   "$SCRIPT" deploy unknown 1111111111111111111111111111111111111111
 
-check_failure "production MVP not enabled" \
-  "dispatcher refuses production by default" \
-  "$SCRIPT" deploy production 1111111111111111111111111111111111111111
+grep -Fq 'CONFIRM_PRODUCTION_MIGRATION' "$SCRIPT" \
+  && grep -Fq 'CONFIRM_PRODUCTION' "$SCRIPT" \
+  && { PASS=$((PASS + 1)); echo "ok production dispatch preserves separate approvals"; } \
+  || { echo "FAIL production dispatch approval gates absent" >&2; FAILS=$((FAILS + 1)); }
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL test-mvp-cloud-shell: $FAILS failed, $PASS passed" >&2

@@ -115,9 +115,11 @@ authorized by these tasks.
 - [x] 6.1 Add separate Cloud Shell setup/documentation files.
 - [x] 6.2 Add separate Cloud Shell preflight and tool/bootstrap targets.
 - [x] 6.3 Add separate staging mini targets for IAP and evidence handling.
-- [ ] 6.4 Add Cloud Shell production preflight, migration, dry-run and live
+- [x] 6.4 Add Cloud Shell production preflight, migration, dry-run and live
       targets using the proven Mac contract. Test both independent approvals,
-      exact-SHA refusal and no-secret output with stubbed IAP.
+      exact-SHA refusal and no-secret output with stubbed IAP. Migration is
+      forward-only: capture the read-only baseline, never back up/restore, and
+      never start or stop the service during migration.
 - [x] 6.5 Do not copy local-Mac implementation wholesale; reuse reviewed behavior
   only through explicit shared helpers or documented contracts.
 - [x] 6.6 Add focused Cloud Shell shell tests using stubs, no VM mutation.
@@ -133,22 +135,23 @@ authorized by these tasks.
 
 ## 7. Iteration 2: Cloud Shell - Consolidation
 
-- [ ] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
-- [ ] 7.2 Compose Cloud Shell production mini targets into
+- [x] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
+- [x] 7.2 Compose Cloud Shell production mini targets into
       `mvp-cloud-shell-production` and the common dispatcher. Test read-only
       defaults, separate approvals and failure propagation.
 - [x] 7.3 Add a common `mvp-deploy` dispatcher with `PLATFORM=cloud-shell`.
 - [x] 7.4 Ensure the Mac and Cloud Shell entry points share argument names,
       acceptance output, and refusal behavior.
-- [ ] 7.5 Document separate Cloud Shell setup and usage paths.
-- [ ] 7.6 Retain platform-specific Make targets for troubleshooting and isolation.
+- [x] 7.5 Document separate Cloud Shell setup and usage paths.
+- [x] 7.6 Retain platform-specific Make targets for troubleshooting and isolation.
 
 ## 8. Iteration 2: Validation and Closeout
 
-- [ ] 8.1 Run local unit and shell test suites.
-- [ ] 8.2 Run strict OpenSpec validation for this change.
-- [ ] 8.3 Update the operator runbook with Mac-first and Cloud Shell-second steps.
-- [ ] 8.4 Update `HANDOFF.md` only after evidence-backed staging and production outcomes exist.
+- [x] 8.1 Run local unit and shell test suites.
+- [x] 8.2 Run strict OpenSpec validation for this change.
+- [x] 8.3 Update the operator runbook with Mac-first and Cloud Shell-second steps.
+- [x] 8.4 Update `HANDOFF.md` only after evidence-backed staging and production outcomes exist.
 - [ ] 8.5 Archive this change only after both iteration acceptance criteria pass.
-- [ ] 8.6 Preserve unresolved Cloud Shell work in the separate Cloud Shell change
+      Live Cloud Shell evidence, especially quoting, remains unresolved.
+- [x] 8.6 Preserve unresolved Cloud Shell work in the separate Cloud Shell change
       rather than silently carrying it into the Mac MVP.

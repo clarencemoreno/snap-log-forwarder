@@ -25,6 +25,9 @@ help:
 	@echo "make mvp-cloud-shell-host-preflight"
 	@echo "make mvp-cloud-shell-staging-preflight SHA=<40-hex>"
 	@echo "make mvp-cloud-shell-staging-dry-run SHA=<40-hex>"
+	@echo "make mvp-cloud-shell-production-preflight"
+	@echo "make mvp-cloud-shell-production-dry-run SHA=<40-hex>"
+	@echo "make mvp-cloud-shell-production-live SHA=<40-hex>"
 	@echo "make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=<staging|production> SHA=<40-hex>"
 
 SNAP_DEPLOY_EVIDENCE_BUCKET ?= titan-project-10122026-snap-deploy-evidence
@@ -167,6 +170,17 @@ mvp-cloud-shell-staging-preflight:
 mvp-cloud-shell-staging-dry-run:
 	@test -n "$(SHA)" || { echo "usage: make mvp-cloud-shell-staging-dry-run SHA=<40-hex>" >&2; exit 2; }
 	@deploy/mvp-cloud-shell.sh staging-dry-run "$(SHA)"
+
+mvp-cloud-shell-production-preflight:
+	@deploy/mvp-cloud-shell.sh production-preflight
+
+mvp-cloud-shell-production-dry-run:
+	@test -n "$(SHA)" || { echo "usage: make mvp-cloud-shell-production-dry-run SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-cloud-shell.sh production-dry-run "$(SHA)"
+
+mvp-cloud-shell-production-live:
+	@test -n "$(SHA)" || { echo "usage: make mvp-cloud-shell-production-live SHA=<40-hex>" >&2; exit 2; }
+	@deploy/mvp-cloud-shell.sh production-live "$(SHA)"
 
 build-release:
 	cargo build --release --bin snap-log-forwarder
