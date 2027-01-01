@@ -79,7 +79,58 @@ Usage:
   deploy/mvp-cloud-shell.sh staging-preflight SHA=<40-hex>
   deploy/mvp-cloud-shell.sh staging-dry-run SHA=<40-hex>
   deploy/mvp-cloud-shell.sh deploy ENVIRONMENT=<staging|production> SHA=<40-hex>
+  deploy/mvp-cloud-shell.sh production-preflight
+  deploy/mvp-cloud-shell.sh production-dry-run SHA=<40-hex>
+  deploy/mvp-cloud-shell.sh production-live SHA=<40-hex>
 EOF
+}
+
+production_preflight() {
+  host_preflight
+  deploy/migrate-production-contract.sh --preflight-only
+}
+
+production_dry_run() {
+  local sha
+  sha="$(resolve_sha "${1:-}")"
+  host_preflight
+  deploy/migrate-production-contract.sh --dry-run
+  export GCP_PROJECT="$MVP_PROJECT"
+  export GCP_ZONE="$MVP_ZONE"
+  export PRODUCTION_INSTANCE="$MVP_PRODUCTION_VM"
+  export SERVICE_NAME="$MVP_PRODUCTION_SERVICE"
+  export ENV_FILE="$MVP_PRODUCTION_ENV_FILE"
+  export INSTALL_DIR="$MVP_PRODUCTION_INSTALL_DIR"
+  export BINARY_NAME="$MVP_PRODUCTION_BINARY"
+  export GCL_LOG_NAME="$MVP_PRODUCTION_GCL_LOG"
+  export REMOTE_SUDO="sudo -n"
+  export VERIFY_TIMEOUT_SECS="$MVP_CANARY_TIMEOUT_SECS"
+  "$WRAPPER" --sha "$sha" --environment production --dry-run-only
+}
+
+production_live() {
+  local sha
+  sha="$(resolve_sha "${1:-}")"
+  [ -n "${CONFIRM_PRODUCTION_MIGRATION:-}" ] \
+    || die "migration approval is required before live production"
+  [ -n "${CONFIRM_PRODUCTION:-}" ] \
+    || die "live-production approval is required"
+  [ -n "${SNAP_DEPLOY_EVIDENCE_BUCKET:-}" ] \
+    || die "SNAP_DEPLOY_EVIDENCE_BUCKET is required"
+  host_preflight
+  production_dry_run "$sha"
+  deploy/migrate-production-contract.sh --apply
+  export GCP_PROJECT="$MVP_PROJECT"
+  export GCP_ZONE="$MVP_ZONE"
+  export PRODUCTION_INSTANCE="$MVP_PRODUCTION_VM"
+  export SERVICE_NAME="$MVP_PRODUCTION_SERVICE"
+  export ENV_FILE="$MVP_PRODUCTION_ENV_FILE"
+  export INSTALL_DIR="$MVP_PRODUCTION_INSTALL_DIR"
+  export BINARY_NAME="$MVP_PRODUCTION_BINARY"
+  export GCL_LOG_NAME="$MVP_PRODUCTION_GCL_LOG"
+  export REMOTE_SUDO="sudo -n"
+  export VERIFY_TIMEOUT_SECS="$MVP_CANARY_TIMEOUT_SECS"
+  "$WRAPPER" --sha "$sha" --environment production --confirm-production
 }
 
 cloud_shell_deploy() {
@@ -109,7 +160,12 @@ cloud_shell_deploy() {
       fi
       ;;
     production)
-      die "production MVP not enabled until migration and live-production approvals pass"
+      host_preflight
+      if [ "${LIVE:-0}" = 1 ]; then
+        production_live "$sha"
+      else
+        production_dry_run "$sha"
+      fi
       ;;
     *)
       die "ENVIRONMENT must be staging or production"
@@ -130,6 +186,15 @@ case "$1" in
     ;;
   deploy)
     cloud_shell_deploy "${2:-}" "${3:-}"
+    ;;
+  production-preflight)
+    production_preflight
+    ;;
+  production-dry-run)
+    production_dry_run "${2:-}"
+    ;;
+  production-live)
+    production_live "${2:-}"
     ;;
   -h|--help)
     usage
