@@ -133,6 +133,71 @@ authorized by these tasks.
       Live Mac evidence: `evidence/quoting-live-mac/5.4-quoting.txt`.
       Live Cloud Shell evidence: pending.
 
+      Run the Cloud Shell acceptance as a separate, bounded operator session.
+      The operator-facing entry is one Make command:
+      `make mvp-deploy PLATFORM=cloud-shell ENVIRONMENT=staging SHA=<full-sha> LIVE=1`.
+      The mini targets remain available for troubleshooting; they are not the
+      normal acceptance sequence.
+
+      Execute the session as follows:
+      1. From an existing Cloud Shell checkout, fetch `origin/main` and confirm
+         the checkout is clean on `main`.
+      2. Select one full 40-lowercase-hex SHA already merged into `origin/main`;
+         record the SHA and refuse branches, tags, uppercase, short SHAs or
+         `origin/main` as the deploy SHA.
+      3. Run `make mvp-cloud-shell-host-preflight` and confirm Linux, Git,
+         Python, gcloud, IAP, SSH/SCP, key, OS Login user and evidence bucket
+         prerequisites pass.
+      4. Confirm `titan-compiler-vm` is `TERMINATED` and no other Snap/Trader
+         owner holds the shared reservation.
+      5. Acquire the exact Snap reservation with the reviewed
+         Titan-Infra `compiler_vm_reservation.py`.
+      6. Verify the app/run/generation/VM identity; do not continue on mismatch.
+      7. Before VM start, set and read back an independent GCE STOP cap:
+         bounded duration and `instanceTerminationAction=STOP`. No start is
+         allowed if set or readback fails.
+      8. Start `titan-compiler-vm` and retain the exact start operation ID.
+      9. Wait for IAP SSH readiness with bounded retry; classify tunnel denial,
+         tunnel exit, port-not-ready, SSH refusal and SSH auth separately.
+      10. Run remote build/test/artifact preparation under a per-run directory.
+         Clone the exact SHA, check HEAD, run tests/build, emit the manifest,
+         copy the artifact and manifest locally, and validate ELF64/x86-64,
+         SHA-256 and manifest SHA before transfer.
+      11. Run `make mvp-cloud-shell-staging-preflight SHA=<full-sha>`.
+         Require every preflight check to pass; stop on install-dir, lock-dir,
+         ExecStart, EnvironmentFile, KillSignal, TimeoutStop, sudo or IAP failure.
+      12. Run `make mvp-cloud-shell-staging-dry-run SHA=<full-sha>`.
+         Confirm no VM start/stop, scheduling, binary, service, config or
+         checkpoint mutation occurs.
+      13. Run live Cloud Shell staging only if dry-run passes and the operator
+         explicitly confirms `LIVE=1`/the staging live target. Keep the exact
+         full SHA and artifact checksum in evidence.
+      14. After deployment, verify systemd active/enabled, running
+         `/proc/<MainPID>/exe` SHA-256 equals the manifest artifact, and
+         checkpoint path/meta is available.
+      15. Append one unique metacharacter-safe canary JSONL record to the approved
+         watched source. Use one exact `canary_id` and bounded polling.
+      16. Require exact project/log/source/payload match in Cloud Logging and
+         changed, populated source checkpoint progress. A timestamp or
+         checkpoint metadata alone is insufficient.
+      17. Verify live quoting with benign values containing spaces, quotes,
+         shell metacharacters, `$()` and backticks. Confirm Make environment
+         exports, Python argument lists and nested remote shell quoting preserve
+         values without substitution or extra commands.
+      18. Run the forced health-failure drill in the same owned session.
+         Record DRILL_EXIT, rollback marker, restored process digest, canary
+         forwarding result and cleanup outcome.
+      19. Stop `titan-compiler-vm`, poll until `TERMINATED`, verify no pending
+         owned start, clear/read back termination and max-run-duration scheduling,
+         then release the exact reservation run ID/generation.
+      20. If IAP, SSH, build, start, deploy, canary, cleanup or scheduling is
+         ambiguous, retain evidence and the lease/cap; do not claim success or
+         retry blindly.
+      21. Upload a sanitized evidence bundle containing the SHA, manifest,
+         preflight/dry-run output, deploy log, process digest, canary ID,
+         checkpoint before/after, quoting fixture, drill output, VM status,
+         scheduling readback and reservation release result.
+
 ## 7. Iteration 2: Cloud Shell - Consolidation
 
 - [x] 7.1 Compose Cloud Shell staging mini targets into `mvp-cloud-shell-staging`.
