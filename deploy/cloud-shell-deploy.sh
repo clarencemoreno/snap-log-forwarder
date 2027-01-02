@@ -255,6 +255,29 @@ finish() {
       fi
     fi
     if [ "$rc" = 0 ] && [ "$SUCCESS" = 1 ]; then
+      if ! gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+        --clear-termination-time --clear-max-run-duration \
+        --clear-instance-termination-action --quiet; then
+        echo "failed to clear staging STOP cap; reservation retained" >&2
+        rc=1
+      else
+        sched_json="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+          --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+          --format='json(scheduling)' 2>/dev/null)" || {
+          echo "failed to read back cleared staging STOP cap; reservation retained" >&2
+          rc=1
+        }
+        if [ "$rc" = 0 ]; then
+          python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; d=s.get("maxRunDuration"); sys.exit(0 if d is None and not s.get("terminationTime") and s.get("instanceTerminationAction") in (None, "STOP") else 1)' \
+            <<<"$sched_json" || {
+              echo "staging STOP cap readback did not clear; reservation retained" >&2
+              rc=1
+            }
+        fi
+      fi
+    fi
+    if [ "$rc" = 0 ] && [ "$SUCCESS" = 1 ]; then
       if ! python3 "$COMPILER_VM_RESERVATION_HELPER" release --app snap \
         --run-id "$RESERVATION_RUN_ID" --generation "$RESERVATION_GENERATION"; then
         echo "reservation release unconfirmed; do not retry blindly" >&2
@@ -425,9 +448,26 @@ start_staging_vm_if_needed() {
         --zone="$GCP_ZONE" \
         --clear-termination-time \
         --clear-max-run-duration \
+        --clear-instance-termination-action \
         --quiet \
         || die "failed to clear stale termination schedule on $TARGET_INSTANCE"
       reservation_verify || die "compiler VM reservation ownership lost"
+      gcloud compute instances set-scheduling "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" \
+        --zone="$GCP_ZONE" \
+        --max-run-duration="${STAGING_AUTO_STOP_SECS}s" \
+        --instance-termination-action=STOP \
+        --quiet \
+        || die "failed to arm independent GCE STOP cap"
+      local sched_json
+      sched_json="$(gcloud compute instances describe "$TARGET_INSTANCE" \
+        --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+        --format='json(scheduling)' 2>/dev/null)" \
+        || die "failed to read back independent GCE STOP cap"
+      python3 -c 'import json,sys; s=json.load(sys.stdin).get("scheduling") or {}; d=s.get("maxRunDuration") or {}; sys.exit(0 if str(d.get("seconds")) == sys.argv[1] and int(d.get("nanos",0)) == 0 and s.get("instanceTerminationAction") == "STOP" else 1)' \
+        "$STAGING_AUTO_STOP_SECS" <<<"$sched_json" \
+        || die "independent GCE STOP cap readback mismatch"
+      reservation_verify || die "compiler VM reservation ownership lost after STOP cap"
       VM_STARTED_BY_WRAPPER=1 # Start outcome can be uncertain; cleanup must reconcile.
       gcloud compute instances start "$TARGET_INSTANCE" \
         --project="$GCP_PROJECT" \

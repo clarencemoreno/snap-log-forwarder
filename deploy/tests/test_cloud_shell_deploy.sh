@@ -31,6 +31,12 @@ printf 'dummy-test-key\n' >"$TEST_ROOT/gate-key"
 export SNAP_SSH_USER=operator
 FULL_SHA="$(git -C "$REPO_DIR" rev-parse origin/main)"
 
+grep -Fq -- '--max-run-duration="${STAGING_AUTO_STOP_SECS}s"' "$SCRIPT" \
+  && grep -Fq -- '--instance-termination-action=STOP' "$SCRIPT" \
+  && grep -Fq -- '--clear-instance-termination-action' "$SCRIPT" \
+  && echo "ok independent GCE STOP cap is present" \
+  || { echo "FAIL independent GCE STOP cap absent" >&2; FAILS=$((FAILS + 1)); }
+
 check_failure "--environment is required" \
   "missing environment fails" \
   "$SCRIPT" --sha "$FULL_SHA" || true
@@ -79,7 +85,15 @@ printf 'gcloud %s\n' "$*" >>"$TEST_ROOT/events"
 case "$*" in
   "auth list "*) echo operator@example.com ;;
   "config get-value project") echo portfolio-manager-485109 ;;
-  "compute instances describe "*) 
+  "compute instances describe "*)
+    if printf '%s\n' "$*" | grep -Fq 'json(scheduling)'; then
+      if [ -f "$TEST_ROOT/stop-cap-armed" ]; then
+        echo '{"scheduling":{"maxRunDuration":{"seconds":"900","nanos":0},"instanceTerminationAction":"STOP"}}'
+      else
+        echo '{"scheduling":{}}'
+      fi
+      exit 0
+    fi
     if [ -f "$TEST_ROOT/stopped" ]; then
       if [ "${FAKE_STOP_NEVER:-0}" = 1 ]; then echo "describe-status:RUNNING" >>"$TEST_ROOT/events"; echo RUNNING; exit 0; fi
       if [ "${FAKE_STOP_POLL:-0}" = 1 ]; then
@@ -90,7 +104,13 @@ case "$*" in
       fi
     fi
     echo "${FAKE_VM_STATUS:-RUNNING}" ;;
-  "compute instances set-scheduling "*) exit 0 ;;
+  "compute instances set-scheduling "*)
+    if printf '%s\n' "$*" | grep -Fq -- '--clear-max-run-duration'; then
+      rm -f "$TEST_ROOT/stop-cap-armed"
+    elif printf '%s\n' "$*" | grep -Fq -- '--max-run-duration=900s'; then
+      touch "$TEST_ROOT/stop-cap-armed"
+    fi
+    exit 0 ;;
   "compute instances start "*) [ "${FAKE_START_FAIL:-0}" = 0 ] ;;
   "compute instances stop "*) touch "$TEST_ROOT/stopped"; exit 0 ;;
   "storage cp "*) exit 0 ;;
@@ -313,7 +333,7 @@ cat >"$ARM64_STUB/uname" <<'EOF'
 case "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac
 EOF
 chmod +x "$ARM64_STUB/uname"
-check_failure "Cloud Shell deployment requires x86_64" \
+check_failure "live deployment requires x86_64 or an approved prebuilt Linux artifact" \
   "live deploy still requires x86_64 on an arm64 host" \
   env PATH="$ARM64_STUB:$STUB:$PATH" TEST_ROOT="$TEST_ROOT" \
   SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
@@ -422,7 +442,7 @@ check_failure "read-only dry run requires an already-running" \
 : >"$TEST_ROOT/gcloud-calls"
 check_failure "live staging requires COMPILER_VM_RESERVATION_HELPER" \
   "missing shared guard fails closed" \
-  env PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
+  env -u COMPILER_VM_RESERVATION_HELPER HOME="$TEST_ROOT/empty-home" PATH="$STUB:$PATH" TEST_ROOT="$TEST_ROOT" SNAP_DEPLOY_EVIDENCE_BUCKET=stub-bucket \
   COMPILER_VM_RESERVATION_HELPER="" "$SCRIPT" --sha "$FULL_SHA" --environment staging || true
 ! grep -Eq "systemd-run|compute instances (start|stop|set-scheduling)" "$TEST_ROOT/gcloud-calls"
 
