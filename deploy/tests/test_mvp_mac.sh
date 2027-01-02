@@ -70,6 +70,14 @@ check_failure "staging-preflight" \
   "unknown subcommand does not execute" \
   "$SCRIPT" staging-preflight-bad
 
+if grep -Fq 'export MVP_MAC_ARTIFACT_HOOK="$SCRIPT_DIR/mvp-mac-build-hook.sh"' "$SCRIPT"; then
+  echo "ok live Mac remote build delegates to guarded wrapper hook"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL live Mac hook export missing" >&2
+  FAILS=$((FAILS + 1))
+fi
+
 "$SCRIPT" --help >"$WORK/help.out" 2>&1 || true
 for entry in staging-live staging-drill staging; do
   if grep -Fq "$entry" "$WORK/help.out"; then
